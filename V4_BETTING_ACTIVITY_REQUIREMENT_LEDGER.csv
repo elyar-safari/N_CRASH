@@ -1,0 +1,13 @@
+id,requirement,status,evidence,next_gate
+BA-01,Protocol investigation,Partial,BETTING_ACTIVITY_PROTOCOL_REPORT.md,Independently verify field definitions units update mode completeness and round association
+BA-02,Historical storage and provenance,Partial,DATABASE_PRESERVATION_REPORT.md,Approve a versioned normalized adapter for confirmed observation and unit provenance
+BA-03,Versioned feature engineering,Partial,BETTING_ACTIVITY_FEATURE_INVENTORY.csv,Qualify actual pre-start round rows and archive immutable chronological feature lineage
+BA-04,Existing model family integration,Blocked,MATHEMATICAL_VERIFICATION_REPORT.md,Register separate formula variants after an eligible dataset is proven
+BA-05,Formula Registry and Laboratory feature groups,Blocked,BETTING_ACTIVITY_DATA_QUALITY.md,Connect usable betting groups when model-qualified coverage is established
+BA-06,Matched ablation experiments,Blocked,FEATURE_ABLATION_RESULTS.csv,Build common chronological cohort with identical identities for every arm
+BA-07,Historical statistical research,Partial,BETTING_ACTIVITY_STATISTICAL_ANALYSIS.md,Run association tests and negative controls on qualified pre-start inputs
+BA-08,Betting Activity visualization,Partial,BETTING_ACTIVITY_DATA_QUALITY.md,Add qualified stake charts multiplier scatter and a correlation matrix once measurements exist
+BA-09,Mathematical reproducibility,Partial,MATHEMATICAL_VERIFICATION_REPORT.md,Archive and independently replay trained betting feature variants
+BA-10,Research integrity,Verified,protocol-evidence.json,Retain the exclusive development cutoff and sealed prospective observations
+BA-11,Windows performance,Partial,native-load.json,The historical evidence load met the heartbeat target; qualify performance of real betting-model workloads when data permits
+BA-12,Verification and engineering closeout,Partial,RELEASE_VERIFICATION.md,Exact package accepted; historical modeling checks require qualified data

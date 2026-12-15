@@ -1,0 +1,9 @@
+# Historical Comparison user guide
+
+1. Open **Temporal Analysis → Historical Comparison**. Leave the exclusive cutoff blank to use the registered development cutoff, or supply an earlier UTC timestamp with its offset.
+2. In **Time and date**, choose the timestamp type and matching mode. To compare the same time across dates, choose **Reference clock**, enter the Istanbul clock time and select a preset or custom tolerance. Choose **Nearest per date** to keep one observation per date.
+3. Expand **More filters** for individual dates, inclusive ranges or nearest matching. Weekday, week, month and day-of-month matching ask for a reference date. Select **Find historical rounds**. Collapse the optional filters to give the results table more room.
+4. Select a column header to sort all matches. Search by round key, date or session, use the page controls and choose visible fields from **Columns**. Use Ctrl+C on selected rows. **Export historical rounds** saves the filtered observations to JSON or an Excel-compatible CSV.
+5. Select one or more round rows and choose **Add selected sequence references**. In **Round sequences**, choose the length and direction and select **Align sequences**. Negative positions precede the reference. Positive positions follow it. The table includes missing positions.
+6. In **Calendar heatmap**, choose a calendar grouping, cell interval and aggregation. Select **Build heatmap from matches**, then click a populated cell to see the individual rounds. Export the selected cell if needed.
+7. Select **Open temporal feature experiment** to open the existing Experiment Manager. Choose a frozen development dataset and create the preconfigured temporal feature ablation. The result reports matched historical Ridge comparisons using the available calendar, prior outcome and round information groups.

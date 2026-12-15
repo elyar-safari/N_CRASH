@@ -1,0 +1,5 @@
+# Keep the preregistered protocol byte-for-byte for SHA-256 verification.
+/reports/time-research/ROUND_ID_RESEARCH_PROTOCOL.md -text
+
+# Preserve source and protocol hashes across Windows and Unix checkouts.
+* -text

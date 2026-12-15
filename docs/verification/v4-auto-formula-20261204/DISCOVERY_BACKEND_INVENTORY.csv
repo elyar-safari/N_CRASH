@@ -1,0 +1,4 @@
+backend,version,available,initialization,dependency_error,execution_status,domain,cancellation
+Native,automatic-discovery-1,True,Ready,,candidate_space_exhausted,Finite IEEE 754 binary64 inputs. Native log and power require positive bases; sqrt requires nonnegative input. Guarded candidates are excluded.,Cooperative checkpoints
+gplearn,0.4.3,True,Initialized,,worker_completed,"Finite IEEE 754 binary64 inputs. Native log and power require positive bases; sqrt requires nonnegative input. Guarded candidates are excluded. gplearn uses documented protected sqrt, log and division.",Local adapter process killed and reaped
+PySR,,False,Unavailable,PySR and Julia are supported only in the source runtime.,unavailable,Finite IEEE 754 binary64 inputs. Native log and power require positive bases; sqrt requires nonnegative input. Guarded candidates are excluded.,Local adapter process killed and reaped

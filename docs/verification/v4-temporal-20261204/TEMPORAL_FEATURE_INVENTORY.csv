@@ -1,0 +1,30 @@
+feature,version,group,availability
+hour,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+minute,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+second,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+weekday,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+day_of_month,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+day_of_year,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+iso_week,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+month,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+quarter,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+weekend,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+hour_sin,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+hour_cos,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+minute_sin,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+minute_cos,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+weekday_sin,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+weekday_cos,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+month_sin,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+month_cos,istanbul-calendar-features-1,calendar,Computed from the exact target start in Europe/Istanbul
+prior_log_multiplier,istanbul-calendar-features-1,multipliers,Only prior completed outcomes available before the target start
+prior_log_mean_8,istanbul-calendar-features-1,multipliers,Only prior completed outcomes available before the target start
+prior_same_hour_count,istanbul-calendar-features-1,multipliers,Most recent 64 eligible same-bucket historical outcomes released before target
+prior_same_hour_median,istanbul-calendar-features-1,multipliers,Most recent 64 eligible same-bucket historical outcomes released before target
+prior_same_minute_count,istanbul-calendar-features-1,multipliers,Most recent 64 eligible same-bucket historical outcomes released before target
+prior_same_minute_median,istanbul-calendar-features-1,multipliers,Most recent 64 eligible same-bucket historical outcomes released before target
+prior_same_weekday_count,istanbul-calendar-features-1,multipliers,Most recent 64 eligible same-bucket historical outcomes released before target
+prior_same_weekday_median,istanbul-calendar-features-1,multipliers,Most recent 64 eligible same-bucket historical outcomes released before target
+numeric_round_id,istanbul-calendar-features-1,round,Only a numeric game-feed round key
+previous_completed_duration_seconds,istanbul-calendar-features-1,round,Only prior completed outcomes available before the target start
+previous_completed_start_offset_seconds,istanbul-calendar-features-1,round,Only prior completed outcomes available before the target start

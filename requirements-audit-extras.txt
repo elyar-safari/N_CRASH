@@ -1,0 +1,7 @@
+-r requirements-research.txt
+pyarrow>=26.0.1,<27
+gplearn>=0.4.3,<0.5
+optuna>=4,<6
+catboost>=1.2,<2
+lightgbm>=4,<5
+xgboost>=2,<4

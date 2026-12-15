@@ -1,0 +1,2 @@
+# Install PyTorch separately using the official CPU or CUDA package index.
+hmmlearn>=0.3.3,<0.4

@@ -1,0 +1,18 @@
+PySide6>=6.9,<7
+tzdata>=2024.1
+numpy>=1.24,<3
+scipy>=1.10,<2
+sympy>=1.12,<2
+psutil>=5.9,<8
+matplotlib>=3.8,<4
+reportlab>=5.1.2,<6
+threadpoolctl>=3.1,<4
+playwright>=1.50,<2
+pytest>=8,<10
+# Windows runtime bindings for local chart recognition.
+winrt-Windows.Foundation>=3.2
+winrt-Windows.Globalization>=3.2
+winrt-Windows.Graphics.Imaging>=3.2
+winrt-Windows.Media.Ocr>=3.2
+winrt-Windows.Storage.Streams>=3.2
+Pillow>=13,<14

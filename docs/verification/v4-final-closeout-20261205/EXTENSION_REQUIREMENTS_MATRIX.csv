@@ -1,0 +1,24 @@
+id,requirement,status,evidence_or_gate
+TV4-01,Live and sidecar backup and restore,Verified,backup-restoration.json verifies matching schema integrity foreign keys and table counts
+TV4-02,Betting protocol semantics and round linkage,Blocked,Independent provider field definitions units complete snapshots and round association are required
+TV4-03,Qualified betting snapshot mathematics,Verified,Version 2 quantile IQR Gini entropy participant and historical change checks on disposable fixtures
+TV4-04,Production betting snapshot persistence,Blocked,Real authenticated field and unit semantics are required before a schema adapter
+TV4-05,Existing Betting Activity workspace and sanitized export,Verified,Prior exact native acceptance and regression retained
+TV4-06,Four evidence-backed historical time types,Verified,Read-only timestamp coverage and chronological fixture checks
+TV4-07,Date and clock matching and nearest rule,Verified,Individual dates custom ranges exact time inclusive tolerances and earlier UTC tie rule tested
+TV4-08,Individual historical rows table and exports,Verified,Native 125-row fixture verifies global sorting pagination search copy and column visibility; native walkthrough verifies JSON and Excel-compatible CSV exports
+TV4-09,Retrospective historical sequence alignment,Verified,Bounded same-session sequence windows explicit gaps and matching identities tested
+TV4-10,Calendar heatmap and round drill-down,Partial,The packaged raw view lists all eight qualification requirements. Qualified betting heatmap layers remain gated by provider evidence.
+TV4-11,Causal Istanbul calendar feature version,Verified,Calendar encodings and prior distributions tested at inclusive and exclusive receipt boundaries
+TV4-12,Matched chronological non-betting ablation,Verified,Five fixed Ridge arms evaluated with per-round estimates and independent reconstruction on a disposable dataset
+TV4-13,Matched betting ablation,Blocked,No verified historical betting feature row can enter the matched cohort
+TV4-14,Combined feature selectors in Registry and Laboratory,Verified,"Exact Registry controls independently select prior multiplier, Istanbul calendar and round metadata groups for two compatible families, alongside the existing Lab selector"
+TV4-15,Extended formula families and definitions,Verified,Nine added versioned point probability distribution and tree contracts verified in the exact Windows worker
+TV4-16,Historical point and probability evaluation with custom tolerance,Verified,"Exact Registry window preview and evaluation verify frozen dates, selected clock and tolerance, timestamp evidence, original holdout scope and archived error tolerance"
+TV4-17,Historical statistical relationships,Verified,"Exact Historical Comparison exports rank correlations, adjusted rotational references, block uncertainty, unequal-sample distribution checks and an independent synthetic control"
+TV4-18,Scientific reproduction and optimizer evidence,Verified,"All 86 typed contracts were preserved. The exact workload replayed nine matched methods, and the prepared local PySR environment independently replayed synthetic held-out outputs."
+TV4-19,Experimental queue and temporal handoff,Verified,"The exact packaged workspaces, Registry availability, draft workflow, verification, Discovery, recovery and exports passed."
+TV4-20,Leaderboard feature and date filtering,Verified,"Exact archived Leaderboard verifies formula version, feature group, dataset, date range, metric and verification filters on shared rows within one compatible archive"
+TV4-21,Package and security verification,Partial,"The exact unsigned candidate passed packaged module, loaded native, TLS and renderer checks. Authenticode remains gated by authorized signing."
+TV4-22,Fresh 30-minute exact workload and consolidated audit,Verified,The final changed executable completed the fresh 30-minute workload and was matched to the preserved executable fingerprint.
+TV4-23,Final packaged user guide,Verified,The closeout guide matched the packaged bytes. Actual screenshots of changed controls are in the final audit.

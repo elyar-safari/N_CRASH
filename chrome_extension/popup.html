@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>N_CRASH Tab Capture</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header><h1>N_CRASH</h1><span>Round capture</span></header>
+  <form id="pairing">
+    <label for="code">Desktop pairing code</label>
+    <input id="code" type="password" autocomplete="off" spellcheck="false" required>
+    <button id="start" type="submit">Connect this tab</button>
+  </form>
+  <button id="resume" type="button" hidden>Resume this Crash tab</button>
+  <section id="rounds" hidden>
+    <p id="history-status" aria-live="polite"></p>
+    <div id="feed-totals" class="row totals" hidden>
+      <span>Feed rounds sent <strong id="feed-count">0</strong></span>
+      <span>Latest <strong id="feed-last">—</strong></span>
+    </div>
+    <button id="separate-window" type="button">Move Crash to its own window</button>
+    <button id="reload-tab" class="primary" type="button">Reload Crash tab</button>
+    <details>
+      <summary>Optional capture methods</summary>
+      <div class="row">
+        <button id="history-pick" class="primary" type="button">Pick history area</button>
+        <button id="history-test" type="button">Test selection</button>
+      </div>
+      <label class="row" for="history-order">History order
+        <select id="history-order">
+          <option value="auto">Auto-detect</option>
+          <option value="newest-first">Newest first</option>
+          <option value="newest-last">Newest last</option>
+        </select>
+      </label>
+      <div class="row totals"><span>History sent <strong id="history-count">0</strong></span>
+        <span>Pending <strong id="history-pending">0</strong></span>
+        <span>Latest <strong id="history-last">—</strong></span></div>
+      <p id="history-test-result" role="status"></p>
+      <button id="chart" type="button">Use live chart instead</button>
+    </details>
+  </section>
+  <div id="chart-picker" hidden>
+    <p>Drag a box around the large multiplier at the bottom right of the chart. Leave room for more digits.</p>
+    <canvas id="preview"></canvas>
+    <button id="cancel-chart" type="button">Cancel</button>
+  </div>
+  <button id="stop" type="button" hidden>Pause capture</button>
+  <p id="status" role="status"></p>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

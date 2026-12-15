@@ -1,0 +1,10 @@
+capability,codex,claude,local_application,qualification
+Built-in synthetic observations,Requires preview approval,Requires preview approval,Checks immutable evidence digest,Six allowlisted fixture identities including three typed exact claims
+Previous structured finding,Sequential and iterative modes,Sequential and iterative modes,Blocks cross-provider sharing during independent first reports,Only archived and redacted report fields
+Production database and archive access,Disabled,Disabled,Existing database services retain their controls,No outbound file selection
+Filesystem and project edits,Tool capabilities disabled,Tool capabilities disabled,No agent patches applied,Controlled temporary workspace for CLI invocations
+Web and MCP research tools,Disabled,Disabled,No request-time retrieval,Provider service connection still required for real execution
+Credentials,Isolated CLI sign-in,Scoped Windows Credential Manager key,Reports contain no credential fields,No real provider credentials used in acceptance
+Budget and cancellation,Shared local session limits,Shared local session limits,One active task plus bounded per-task and daily calls,Windows Job Object limits CLI process tree
+Local tool previews,No outbound tool routing,No outbound tool routing,Nine typed offline tools bind previews to approved local exports,Fixed scopes and no path inputs
+Local code-review artifact,No automatic edits,No automatic edits,Separate independent review and explicit approval hash,Proposal only with Git source and rollback checkpoint

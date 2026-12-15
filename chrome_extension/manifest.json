@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "N_CRASH Tab Capture",
+  "version": "1.5.0",
+  "minimum_chrome_version": "125",
+  "description": "Record visible Crash round results and WebSocket summaries in the local N_CRASH desktop app.",
+  "permissions": [
+    "activeTab",
+    "debugger",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "https://ca.1xbet.com/*"
+  ],
+  "action": {
+    "default_title": "N_CRASH Tab Capture",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  }
+}

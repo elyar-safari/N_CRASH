@@ -1,0 +1,17 @@
+feature,version,qualification_and_definition,eligible_rows_or_receipts
+Bet count,betting-snapshot-statistics-1,Nonnegative integer from one qualified complete cumulative snapshot,0
+Total bet amount,betting-snapshot-statistics-1,Nonnegative integer in one verified atomic amount unit,0
+Average bet amount,betting-snapshot-statistics-1,Total divided by verified count with zero denominator unavailable,0
+Median,betting-snapshot-statistics-1,Median of complete individual stakes with totals reconciled,0
+Minimum and maximum,betting-snapshot-statistics-1,Extrema of complete individual stakes,0
+Variance and standard deviation,betting-snapshot-statistics-1,Population centered second moment and its square root,0
+Skewness,betting-snapshot-statistics-1,Population standardized third moment with at least three nonconstant observations,0
+Excess kurtosis,betting-snapshot-statistics-1,Population standardized fourth moment minus three with at least four nonconstant observations,0
+Betting concentration,betting-snapshot-statistics-1,Sum of squared individual stake shares when total is positive,0
+Absolute and relative changes,betting-snapshot-statistics-1,Current less previous qualified round and optional division by previous nonzero value,0
+Rolling mean and volatility,betting-snapshot-statistics-1,Mean and population standard deviation over up to 20 prior qualified rounds within one provenance and unit,0
+Historical activity anomaly,betting-snapshot-statistics-1,Z score against the preceding rolling window when its deviation is positive,0
+Calendar-adjusted betting activity,betting-snapshot-statistics-1,Deviation from same Istanbul observation hour within the preceding rolling window,0
+Missing data,betting-snapshot-statistics-1,Missing individual distribution tracked separately from a verified zero count; absent qualified aggregate produces no row,0
+Raw receipt count and calendar buckets,betting-activity-evidence-1,Descriptive UTC receipt buckets rendered in Istanbul local time,154013
+Raw n and bid receipt distributions,betting-activity-evidence-1,Descriptive medians and 5th to 95th percentile bins with counted tails,154013

@@ -1,0 +1,19 @@
+id,area,status,acceptance_gate
+AM-01,Capability inventory,Source inventory complete,Reconcile live source Registry and mathematical entry points with archived coverage
+AM-02,Advanced distributions,In progress,Complete family-specific fits and independent normalization support quantile and likelihood checks with rounding censoring and missing scope
+AM-03,Extreme value theory,Packaged within documented scope,Validate block maxima and excess models with synthetic ground truth threshold sensitivity and tail uncertainty
+AM-04,Bayesian mathematics,In progress,Extend conjugate posterior verification and validate appropriate hierarchical and sampling diagnostics
+AM-05,Robust mathematics,Source verified within documented scope,Verify robust scaling and loss and exercise influence or covariance diagnostics without deleting extremes
+AM-06,Information theory,Packaged within documented scope,Verify versioned archived entropy and divergence on frozen cohorts and in the consolidated package
+AM-07,Historical dependence,In progress,Verify matched correlation and dependence methods and calibrate uncertainty for descriptive temporal data
+AM-08,Temporal mathematics,In progress,Verify chronological window diagnostics and known-frequency structural-break and negative-control fixtures
+AM-09,Symbolic discovery,Open,Verify remaining grammar cases and preserve all three backend contracts and independent controls
+AM-10,Optimization,In progress,Verify objectives gradients constraints initial conditions and stopping evidence per supported solver
+AM-11,Numerical precision,Open,Set operation-specific tolerances and check stable domains derivatives ill-conditioning and overflow
+AM-12,Uncertainty,Open,Validate interval reconstruction assumptions and historical coverage without changing cohort policy
+AM-13,Scientific verification,In progress,Independently reject resealed incorrect archives and bind each reference to frozen inputs
+AM-14,Research workspaces,In progress,Exercise actual worker-backed controls and exports for completed methods
+AM-15,Performance,In progress,Verify candidate GUI heartbeat and resource bounds during representative work on Windows
+AM-16,Research integrity,Continuous,Keep historical inputs retrospective and preserve the exclusive cutoff and sealed cohorts
+AM-17,Regression and executable,In progress,Verify the eventual consolidated Windows executable and fresh 30-minute workload
+AM-18,Final consolidated audit,Open,Verify the full requested archive and screenshots after its release workflow passes

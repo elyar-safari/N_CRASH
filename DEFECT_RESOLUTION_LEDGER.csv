@@ -1,0 +1,11 @@
+id,defect_or_acceptance_case,status,evidence
+FD-01,Selected backend failure was masked by native and predefined results,Verified,Reproduced baseline PySR dependency failure with 30 native trials and 31 predefined evaluations; frozen discovery archives explicit PySR failure with zero native trials
+FD-02,Discovery had no immutable dataset selection,Verified,Exact desktop selects versioned fixtures or a frozen historical dataset with a saved combined feature contract
+FD-03,Historical clipping prevented signed synthetic recovery,Verified,Exact Windows fixture walkthrough and independent scalar replay cover all eight known fixtures and seven relationship families
+FD-04,Empty or unsupported searches needed explicit outcomes,Verified,Frozen random constant and invalid-domain controls report no supported relationship; backend empty result has a distinct source regression
+FD-05,Live search progress and cancellation lacked dedicated controls,Verified,Frozen worker logs actual stages and counts; active gplearn cancellation releases the job and the same backend then completes
+FD-06,Backend and worker lifetime limits needed proof,Verified,Real local gplearn child exceeded its reduced time budget; real process exit fixture reclaimed the expired lease; frozen worker reports its 512 MiB limit
+FD-07,Discovered expressions could not be independently reviewed and registered,Verified,Exact scalar replay candidate save and repeatable Registry reopen preserve parameters domain and fitted identity
+FD-08,Historical estimates and reports needed auditable export,Verified,Exact desktop exports the archived discovery result and verification checksum and the complete populated calendar heatmap
+FD-09,Test coverage and responsiveness needed exact candidate evidence,Verified,403 browser-enabled Python tests and four JavaScript tests passed; exact discovery walkthrough passes 50 checks and 40.90 ms GUI heartbeat p95
+UAT-001,Experiment Manager hid a generic error for a malformed Bayesian prior,Verified,"Reproduced on the frozen executable. The hotfix shows prior guidance beside Review draft and saves the corrected pair as exactly one disposable draft. Native acceptance and focused regressions cover the path."
