@@ -296,3 +296,224 @@ def test_selected_round_matches_other_ids_across_previous_dates():
         exported = list(csv.DictReader(io.TextIOWrapper(document, encoding="utf-8-sig")))
     assert [line["Round ID"] for line in exported] == [item["round"]["round_id"] if item["round"] else ""
                                                        for item in narrow["rows"]]
+
+
+def test_score_clock_edges_and_exclusions(ledger):
+    from dataclasses import replace
+
+    target = datetime.combine(EMPTY, time(20, 0, 32, 456000), ZONE)
+    with closing(connect(ledger)) as db, db:
+        open_session(db, 4, EMPTY)
+        for i, ms in enumerate((-5001, -5000, -4999, 0, 1, 4999, 5000, 5001)):
+            event_round(db, 4, 900+i, target + timedelta(milliseconds=ms), 1.0 + i)
+        event_round(db, 2, 999, target + timedelta(days=2), 2.0)
+    query = Query(REFERENCE, (EMPTY, PREVIOUS), mode="score", reference_id="feed-999",
+                  at=time(9), score_order="closest", tolerance=5)
+    result = compare(ledger, query)
+    assert result["reference"]["start"].endswith("20:00:32.456+03:00")
+    assert result["reference"]["received"].endswith("20:00:34.456350+03:00")
+    assert result["rows"][-1]["status"] == "No Match"
+    assert result["rows"][-1]["date"] == PREVIOUS.isoformat()
+    assert [item["difference_us"] for item in result["rows"][:-1]] == [
+        0, 0, 1000, -4999000, 4999000, -5000000, 5000000]
+    assert all(item["absolute_difference_us"] == abs(item["difference_us"]) for item in result["rows"][:-1])
+    exact = compare(ledger, replace(query, tolerance=0))
+    assert [item["round"]["round_id"] for item in exact["rows"] if item["round"]] == ["feed-999", "feed-903"]
+    literal = compare(ledger, replace(query, reference_id="", at=time(20, 0, 32, 457000), tolerance=0))
+    assert literal["reference"] is None and literal["rows"][0]["round"]["round_id"] == "feed-904"
+    report = compare(ledger, replace(query, reference_id="feed-100", tolerance=30))
+    assert report["selection"]["excluded"] == {"duplicate_capture": 1, "conflicting_id_or_event": 2}
+    assert not any(item["round"] and item["round"]["round_id"] in {"feed-151", "feed-152", "feed-153"}
+                   for item in report["rows"])
+
+
+@pytest.mark.parametrize("order,field,descending", [
+    ("closest", "absolute_difference_us", False), ("newest", "date", True), ("date", "date", False),
+    ("highest", "multiplier", True), ("lowest", "multiplier", False), ("id", "round_id", False),
+])
+def test_cross_date_order_precedes_pagination_and_matches_export(ledger, order, field, descending):
+    query = Query(REFERENCE, first=EMPTY, last=PREVIOUS, mode="score", reference_id="feed-100", score_order=order)
+    first = compare(ledger, query, limit=3)
+    snapshot = first["selection"]["as_of"]
+    rows = first["rows"]
+    offset = first["next"]
+    while offset is not None:
+        page = compare(ledger, query, offset=offset, limit=3, as_of=snapshot)
+        rows.extend(page["rows"])
+        offset = page["next"]
+    matches = [entry for entry in rows if entry["round"]]
+    assert len(matches) == 12 and len(rows) == 13
+    values = [entry[field] if field in entry else entry["round"][field] for entry in matches]
+    if field == "round_id":
+        values = [int(key[5:]) for key in values]
+    assert values == sorted(values, reverse=descending)
+    with export(ledger, query, "csv", as_of=snapshot) as document:
+        exported = list(csv.DictReader(io.TextIOWrapper(document, encoding="utf-8-sig")))
+    assert [line["Round ID"] for line in exported] == [(entry["round"] or {}).get("round_id","") for entry in rows]
+
+
+def test_explorer_event_window_filters_and_protection(ledger):
+    from n_crash.round_explorer import history, window
+    from n_crash.research_data import microseconds
+
+    options = dict(start="2026-11-24T23:59:59.999", end="2026-11-25T00:00:00")
+    row, = history(ledger, **options)["rows"]
+    assert row["round_id"] == "feed-155" and row["stop"].startswith("2026-11-25T00:00:01.249")
+    assert row["start_original"].startswith("2026-11-24T20:59:59.999")
+    assert row["result_receipt"] != row["stop_original"]
+    assert not history(ledger, start="2026-11-24T23:59", end=options["start"])["rows"]
+    interval = dict(start=options["start"], end="2026-11-25T13:00:31", order="score", descending=False)
+    first = history(ledger, **interval, limit=1)
+    assert first["rows"][0]["round_id"] == "feed-100"
+    second = history(ledger, **interval, limit=1, page=first["next"], as_of=first["as_of"])
+    assert second["rows"][0]["round_id"] == "feed-155" and second["next"] is None
+    assert history(ledger, **interval, minimum=2.75, maximum=2.75, identifier="100")["rows"] == first["rows"]
+    assert not history(ledger, **interval, minimum=13)["rows"]
+    key = dict(start="2026-11-24T13:00", end="2026-11-24T13:01")
+    assert not history(ledger, **key, identifier="152")["rows"]
+    missing, = history(ledger, **key, identifier="150")["rows"]
+    assert missing["stop"] is missing["duration_us"] is None
+    copies = history(ledger, **key, identifier="6", id_state="duplicate")
+    assert copies["repeated_ids_on_page"] == 2
+    assert {row["session_id"] for row in copies["rows"]} == {1, 3}
+    protected = history(ledger, start="2026-11-28T00:00", end="2026-11-29T00:00")
+    assert protected["protected_window"] and "protected" in protected["empty_reason"]
+    now = microseconds("2026-11-25T01:15:00+03:00")
+    for quick, day, hour in (("yesterday",24,0), ("today",25,0), ("24h",24,1), ("7d",18,1)):
+        start, end = window("", "", quick, now)
+        assert (start.day, start.hour) == (day, hour)
+        assert end - start == timedelta(days=7 if quick == "7d" else 1)
+
+
+def test_round_history_desktop_flow(ledger, monkeypatch):
+    from time import monotonic, sleep
+    from PySide6 import QtCore, QtWidgets as Qt, QtTest
+    from n_crash import gui
+    from n_crash.studio import v4_round_comparison as ui
+    from n_crash.studio.v4_desktop import ResearchDesktop
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setattr(gui, "DATA", ledger.parent)
+    monkeypatch.setattr(gui, "DATABASE", ledger)
+    monkeypatch.setattr(ResearchDesktop, "start_worker", lambda _: None)
+    app = Qt.QApplication.instance() or Qt.QApplication([])
+    window = gui.Window(v4=True)
+
+    def wait(check):
+        until = monotonic() + 15
+        while monotonic() < until:
+            app.processEvents()
+            if check():
+                app.processEvents()
+                return
+            sleep(.01)
+        pytest.fail(f"Historical query timed out: {explorer.status.text()} / {view.info.text()}")
+
+    def click(parent, title):
+        next(b for b in parent.findChildren(Qt.QPushButton) if b.text() == title).click()
+
+    try:
+        window.resize(1120, 750)
+        window.show()
+        desktop = window.v4
+        explorer = desktop.round_explorer
+        panel = desktop.time_research
+        view = panel.round_comparison
+        wait(lambda: desktop.ready and window.live_ready)
+        window.open_page("Round Explorer")
+        wait(lambda: explorer.result is not None)
+        explorer.filter_toggle.click()
+        explorer.first[0].setDate(QtCore.QDate(REFERENCE))
+        explorer.first[1].setTime(QtCore.QTime(13, 0, 30, 125))
+        explorer.last[0].setDate(QtCore.QDate(REFERENCE))
+        explorer.last[1].setTime(QtCore.QTime(13, 0, 31))
+        explorer.identifier.setText("100")
+        assert explorer.pending and not explorer.next.isEnabled()
+        explorer.apply_button.click()
+        assert not explorer.filters.isEnabled()
+        wait(lambda: not explorer.pending)
+        assert explorer.records.item(0, 0).text() == "feed-100"
+        assert "end excluded" in explorer.status.text()
+        explorer.records.selectRow(0)
+        explorer.use_button.click()
+        app.processEvents()
+        assert window.shell.current_page == "Round Comparison"
+        assert window.nav.currentItem().text() == "Round History"
+        assert view.isVisible() and view.at.text() == "13:00:30.125"
+        assert view.reference_id.text() == "feed-100"
+        assert view.tolerance.currentData() == 30
+        assert [view.tolerance.itemData(i) for i in range(view.tolerance.count())] == [0,5,10,15,30,60,120,300,-1]
+        view.preset.setCurrentIndex(view.preset.findData(0))
+        view.extra.setText(f"{PREVIOUS}, {EMPTY}")
+        view.run_button.click()
+        wait(lambda: view.result is not None)
+        assert view.table.rowCount() == 13 and view.table.columnCount() == 9
+        assert view.table.item(12, 8).text() == "No Match"
+        assert "Conflicts 2" in view.info.text() and "Duplicates 1" in view.info.text()
+        assert view.table.item(2, 6).text() == "+2" and view.table.item(2, 7).text() == "2"
+        assert view.table.item(3, 3).text() == "Unavailable"
+        assert view.table.item(3, 4).text() == "Unavailable"
+        fixed = view.table.fixed
+        view.table.horizontalScrollBar().setValue(view.table.horizontalScrollBar().maximum())
+        app.processEvents()
+        assert fixed.isVisible() and fixed.width() < view.table.viewport().width()
+        assert fixed.columnViewportPosition(0) == 0
+        opened = []
+        monkeypatch.setattr(ui, "details", lambda _, record: opened.append(record))
+        point = fixed.visualRect(fixed.model().index(1, 0)).center()
+        QtTest.QTest.mouseClick(fixed.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=point)
+        assert opened[0]["round_id"] == "feed-6"
+        view.toggle_filters()
+        view.tolerance.setCurrentIndex(view.tolerance.findData(0))
+        assert view.result is None and not view.save_button.isEnabled()
+        view.run_button.click()
+        wait(lambda: view.result is not None)
+        assert view.table.rowCount() == 3
+        window.open_page("Time Research")
+        panel.date_source.setCurrentIndex(panel.date_source.findData("rounds"))
+        app.processEvents()
+        assert view.isVisible() and view.table.rowCount() == 3
+        window.open_page("Historical Comparison")
+        click(window.shell.surfaces["Historical Comparison"], "Compare rounds by start time")
+        assert window.shell.current_page == "Round Comparison" and view.isVisible()
+        assert view.reference_id.text() == "feed-100"
+        view.at.setText("13:00:30.126")
+        assert not view.reference_id.text()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_receipt_cutoff_and_conflicting_reference_do_not_supply_a_clock(ledger):
+    from n_crash.round_explorer import history
+
+    before_result = "2026-11-25T10:00:31.000000+00:00"
+    assert not browse(ledger, REFERENCE, identifier="feed-100", as_of=before_result)["items"]
+    check = history(ledger, start="2026-11-25T13:00", end="2026-11-25T13:01", as_of=before_result)
+    assert not check["rows"] and "Excluded" in check["empty_reason"]
+    with pytest.raises(ValueError, match="Conflicting"):
+        compare(ledger, Query(PREVIOUS, (EMPTY,), mode="score", reference_id="feed-153"))
+    protected = date(2026, 11, 28)
+    result = compare(ledger, Query(REFERENCE, (protected,), mode="score", reference_id="feed-100"))
+    assert result["selection"]["protected_dates"] == [protected.isoformat()]
+    assert result["rows"][-1]["round"] is None and "protected" in result["rows"][-1]["status"]
+
+
+def test_explorer_never_takes_stop_from_a_different_score(ledger):
+    from n_crash.round_explorer import history
+
+    # Link a second crash with a different score to a fixture whose valid crash had no timestamp.
+    with closing(connect(ledger)) as db, db:
+        stamp = datetime.combine(PREVIOUS, time(13, 0, 34), ZONE).astimezone(UTC)
+        observed = (stamp + timedelta(seconds=1)).isoformat()
+        message = db.execute("""INSERT INTO raw_messages(session_id,connection,seq,observed,direction,format)
+                                VALUES (1,'fixture',99999,?,'incoming','json')""", (observed,)).lastrowid
+        fields = {"l": 150, "ts": int(stamp.timestamp()*1000), "f": 9.0}
+        db.execute("INSERT INTO parsed_events VALUES (?,0,'signalr-json','OnCrash',?)",
+                   (message, json.dumps({"arguments": [fields]})))
+        db.execute("INSERT INTO round_events VALUES (1,'feed-150',?)", (message,))
+        db.execute("UPDATE rounds SET crashed=? WHERE round_id='feed-150'", (stamp.isoformat(),))
+    item, = history(ledger, start="2026-11-24T13:00", end="2026-11-24T13:01", identifier="150")["rows"]
+    assert item["multiplier"] == 4.05
+    assert item["stop"] is item["stop_original"] is item["duration_us"] is None
+    assert browse(ledger, PREVIOUS, identifier="feed-150")["excluded"]["conflicting_id_or_event"] == 1

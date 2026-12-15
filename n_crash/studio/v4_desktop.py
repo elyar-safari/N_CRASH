@@ -144,6 +144,14 @@ class ResearchDesktop:
         self.process.start()
 
     def enter(self, route):
+        # Both routes share the same query, pending edits, results and worker.
+        if route in ("Round Comparison", "Time Research"):
+            panel = self.time_research
+            host = (self.window.pages[route] if route == "Round Comparison"
+                    else panel.comparison_tab.layout())
+            if host.indexOf(panel.round_comparison) < 0:
+                host.addWidget(panel.round_comparison)
+                panel.round_comparison.show()
         if not self.ready:
             return
         if route in self.views:
@@ -168,8 +176,7 @@ class ResearchDesktop:
         comparison.mode.setCurrentIndex(comparison.mode.findData("score"))
         if comparison.filters.isHidden():
             comparison.toggle_filters()
-        panel.tabs.setCurrentWidget(comparison)
-        self.window.open_page("Time Research")
+        self.window.open_page("Round Comparison")
 
     def choose_round_reference(self):
         if self.time_research.round_comparison.pick():

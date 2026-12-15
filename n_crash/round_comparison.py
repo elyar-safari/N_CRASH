@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from heapq import nsmallest
 import json
 import math
 import re
@@ -23,7 +24,7 @@ VERSION = "istanbul-start-v1"
 MIN_DATE = date(2000, 1, 1)
 MAX_DATE = date(2100, 1, 1)
 MODES = ("score", "reference", "exact", "window", "chronological", "same-clock", "custom")
-ORDER = ("match", "date", "newest", "difference", "id", "multiplier")
+ORDER = ("match", "date", "newest", "difference", "id", "multiplier", "closest", "highest", "lowest")
 LIMITS = ("Captured results are descriptive. Only starts corroborated by an incoming OnStart event "
           "can be placed on a timeline. Protected dates or sessions may have unavailable observations.")
 IDENTIFIER = re.compile(r"feed-[1-9][0-9]{0,15}")
@@ -81,12 +82,13 @@ class Query:
     tolerance: int = 30
     order: str = "match"
     weekday: int | None = None
+    score_order: str = "match"  # Independent of filters retained by advanced modes.
 
     def validate(self):
         dates = (self.reference_date, *self.days, *(day for day in (self.first, self.last) if day is not None))
         if any(not MIN_DATE <= day < MAX_DATE for day in dates):
             raise ValueError("Select dates between 2000 and 2099.")
-        if self.mode not in MODES or self.order not in ORDER:
+        if self.mode not in MODES or self.order not in ORDER or self.score_order not in ORDER:
             raise ValueError("Select a supported comparison mode and sort order.")
         if type(self.tolerance) is not int or not 0 <= self.tolerance <= 86400:
             raise ValueError("Enter a tolerance from 0 through 86,400 whole seconds.")
@@ -110,6 +112,8 @@ class Capture:
         self.db, self.as_of, self.cancel = db, as_of, cancel
         self.frontier, self.sessions = None, ()
         self.checked_until = STOP
+        self.excluded = Counter()
+        self.protected_days = set()
 
     @property
     def today(self):
@@ -164,8 +168,10 @@ class Capture:
         counts = Counter()
         later = hi > STOP
         self.protect(hi)
-        if later and lo >= STOP and (self.frontier is None or hi <= self.frontier):
-            return [], "Unavailable · protected prospective period", {}
+        if later and (self.frontier is None or lo <= self.frontier):
+            self.protected_days.add(day.isoformat())
+            if lo >= STOP and (self.frontier is None or hi <= self.frontier):
+                return [], "Unavailable · protected prospective period", {"protected_window": 1}
         development = lo < STOP
         gate = f"""(
             (? AND receipt_instant(r.started)<? AND receipt_instant(s.started)<?
@@ -205,9 +211,13 @@ class Capture:
                 conflicts.add(key)
             elif reason:
                 counts[reason] += 1
-            elif key not in unique or self.priority(round_record) < self.priority(unique[key]):
-                unique[key] = round_record
+            else:
+                if key in unique:
+                    counts["duplicate_capture"] += 1
+                if key not in unique or self.priority(round_record) < self.priority(unique[key]):
+                    unique[key] = round_record
         counts["conflicting_id_or_event"] = len(conflicts)
+        self.excluded.update(counts)
         result = [item for key, item in unique.items() if key not in conflicts]
         return result, "No Match", dict(counts)
 
@@ -223,7 +233,7 @@ class Capture:
         if number >= 2**53:
             return None, "invalid_round_id"
         start, stop = map(receipt_instant, (row["started"], row["crashed"]))
-        latest = STOP if start < STOP else self.as_of
+        latest = min(STOP, self.as_of) if start < STOP else self.as_of
         starts, stops, receipts, scores = set(), set(), [], set()
         for event in self.db.execute(EVENTS, (row["session_id"], identifier, number)):
             stamp, score = event["stamp"], event["value"]
@@ -282,8 +292,10 @@ def capture(path, as_of=None, cancel=None):
 def reference(db, query):
     if query.mode != "reference" and not query.reference_id:
         return None
-    records, reason, _ = db.read(query.reference_date, identifier=query.reference_id)
+    records, reason, excluded = db.read(query.reference_date, identifier=query.reference_id)
     if not records:
+        if excluded.get("conflicting_id_or_event"):
+            reason = "Conflicting captures or linked events were excluded."
         raise ValueError("The reference round is unavailable in the permitted records for that date. " + reason)
     at = clock_us(query.at)
     return min(records, key=lambda row: (abs(row["clock_us"] - at), row["start_us"], row["round_id"]))
@@ -299,7 +311,16 @@ def bounds(query, ref):
     return max(0, target - tolerance), min(DAY, target + tolerance + 1), target
 
 
-def records(db, query, ref, days):
+def sort_value(order, entry):
+    item = entry["round"]
+    delta = entry["difference_us"] or 0
+    return {"match": abs(delta), "closest": abs(delta), "date": item["start_us"],
+            "newest": -item["start_us"], "difference": delta, "id": int(item["round_id"][5:]),
+            "highest": -item["multiplier"], "lowest": item["multiplier"],
+            "multiplier": item["multiplier"]}[order]
+
+
+def _date_records(db, query, ref, days):
     lower, upper, target = bounds(query, ref)
     if query.mode == "score":
         if ref:
@@ -323,14 +344,35 @@ def records(db, query, ref, days):
         if not rows:
             yield {"date": day.isoformat(), "round": None, "difference_us": None, "status": state, "excluded": excluded}
             continue
+        if query.mode == "score" and query.order != "match":
+            yield from rows
+            continue
+
         def order(row):
             item = row["round"]
-            delta = row["difference_us"] or 0
-            if query.mode == "score":
-                return abs(delta), item["start_us"], item["round_id"]
-            return {"match": abs(delta), "date": item["start_us"], "newest": -item["start_us"],
-                    "difference": delta, "id": int(item["round_id"][5:]), "multiplier": item["multiplier"]}[query.order], item["start_us"], item["round_id"]
+            return sort_value(query.order, row), item["start_us"], item["round_id"]
         yield from sorted(rows, key=order)
+
+
+def records(db, query, ref, days, *, take=None):
+    entries = _date_records(db, query, ref, days)
+    # Preserve the original reference-first, date-grouped order for existing clients.
+    if query.mode != "score" or query.order == "match":
+        yield from entries
+        return
+
+    def key(entry):
+        item = entry["round"]
+        day = date.fromisoformat(entry["date"]).toordinal()
+        if query.order in ("date", "newest"):
+            return (day if query.order == "date" else -day, abs(entry["difference_us"] or 0),
+                    item["start_us"] if item else 0)
+        if not item:
+            return (True, 0, -day)
+        return (False, sort_value(query.order, entry), -day, item["start_us"], item["round_id"])
+
+    # Order before slicing. Bound working memory for paged, multi-date searches.
+    yield from (nsmallest(take, entries, key=key) if take is not None else sorted(entries, key=key))
 
 
 def selections(db, query):
@@ -346,7 +388,7 @@ def selections(db, query):
     lower, upper, target = bounds(query, ref)
     metadata = {"method": VERSION, "timezone": "Europe/Istanbul", "development_cutoff_exclusive": utc_text(STOP),
                 "as_of": utc_text(db.as_of), "reserve_frontier": utc_text(db.frontier) if db.frontier else None,
-                "mode": query.mode, "order": "match" if query.mode == "score" else query.order,
+                "mode": query.mode, "order": query.order,
                 "tolerance_seconds": query.tolerance,
                 "reference_date": query.reference_date.isoformat(), "comparison_dates": [day.isoformat() for day in days],
                 "clock_start_us": lower, "clock_end_exclusive_us": upper, "target_clock_us": target,
@@ -362,7 +404,7 @@ def ordered_dates(query, days):
 def matching_query(query):
     if query.mode == "score":
         # The selected ID identifies the reference only. Compare every qualifying start on each date.
-        return replace(query, identifier="", minimum=None, maximum=None, weekday=None, order="match")
+        return replace(query, identifier="", minimum=None, maximum=None, weekday=None, order=query.score_order)
     return query
 
 
@@ -371,7 +413,15 @@ def compare(path, query, offset=0, limit=50, *, as_of=None, cancel=None):
     query = matching_query(query)
     with capture(path, as_of, cancel) as db:
         ref, days, metadata = selections(db, query)
-        page = list(islice(records(db, query, ref, ordered_dates(query, days)), offset, offset + limit + 1))
+        stop = offset + limit + 1
+        entries = records(db, query, ref, ordered_dates(query, days), take=stop)
+        page = list(islice(entries, offset, stop))
+        metadata["excluded"] = dict(db.excluded)
+        metadata["protected_dates"] = sorted(db.protected_days)
+        metadata["protected_sessions"] = len(db.sessions)
+        for entry in page:
+            delta = entry["difference_us"]
+            entry["absolute_difference_us"] = abs(delta) if delta is not None else None
     return {"reference": ref, "selection": metadata, "rows": page[:limit],
             "next": offset + limit if len(page) > limit else None, "limitations": LIMITS}
 

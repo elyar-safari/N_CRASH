@@ -113,12 +113,12 @@ class RoundIDHistory(Qt.QWidget):
         clock_view.mode.setCurrentIndex(clock_view.mode.findData("chronological"))
         if clock_view.filters.isHidden():
             clock_view.toggle_filters()
-        self.panel.tabs.setCurrentWidget(clock_view)
+        self.panel.tabs.setCurrentWidget(self.panel.comparison_tab)
 
     def from_round(self, identifier):
         self.ids.setText(identifier)
         self.range_enabled.setChecked(False)
-        self.panel.tabs.setCurrentWidget(self)
+        self.panel.desktop.open_round_id_history()
         self.search()
 
     def search(self):

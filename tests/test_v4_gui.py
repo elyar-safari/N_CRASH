@@ -150,7 +150,7 @@ def test_active_v4_window_constructs_all_workspaces_and_scales_plots(monkeypatch
         assert [window.nav.item(i).text() for i in range(window.nav.count())] == [
             "Dashboard", "Live Monitor", "Round History", "Mathematics", "Codex AI", "Verification", "Settings"]
         legacy = {key for group in (ROUTES, RESEARCH_ROUTES) for views in group.values() for key, _ in views}
-        assert set(window.shell.routes) == legacy | {"Historical Comparison", "Time Research", "Round Explorer", "Round ID Research"}
+        assert set(window.shell.routes) == legacy | {"Historical Comparison", "Time Research", "Round Explorer", "Round Comparison", "Round ID Research"}
         assert window.v4.ai.center is None and window.v4.ai.endpoint is None
         for name in window.shell.routes:
             window.open_page(name)
@@ -192,7 +192,7 @@ def test_round_explorer_applies_separate_date_and_time_inputs(monkeypatch):
     def history(_capture, **options):
         requested.append(options)
         return {"first": options["start"], "last": options["end"], "rows": [], "page": options["page"],
-                "next": None, "as_of": "2026-12-15T00:00:00+00:00"}
+                "next": 1 if not options["page"] else None, "as_of": "2026-12-15T00:00:00+00:00"}
 
     service = SimpleNamespace(cancel=None, cancel_work=lambda: None,
                               work=lambda operation, done, _message, **_kwargs: done(operation(None)))
@@ -244,7 +244,27 @@ def test_round_explorer_applies_separate_date_and_time_inputs(monkeypatch):
         assert dialog.sort_field.currentText() == "Final score"
         assert dialog.sort_direction.currentText() == "Highest first"
         assert requested[-1]["order"] == "score" and requested[-1]["descending"]
+        dialog.next.click()
+        assert requested[-1]["page"] == 1 and requested[-1]["as_of"] == dialog.result["as_of"]
+        assert dialog.previous.isEnabled()
+        dialog.identifier.setText("1234")
+        dialog.minimum.setText("1.5")
+        dialog.maximum.setText("3.5")
+        n = len(requested)
+        dialog.previous.click()
+        dialog.records.horizontalHeader().sectionClicked.emit(0)
+        assert len(requested) == n and "Apply" in dialog.status.text()
+        dialog.apply_button.click()
+        assert requested[-1]["page"] == 0 and requested[-1]["as_of"] is None
+        assert requested[-1]["order"] == "id" and requested[-1]["identifier"] == "1234"
+        assert (requested[-1]["minimum"], requested[-1]["maximum"]) == (1.5, 3.5)
+        dialog.next.click()
+        assert requested[-1]["identifier"] == "1234" and requested[-1]["page"] == 1
+        next(b for b in dialog.findChildren(Qt.QPushButton) if b.text() == "Refresh").click()
+        assert requested[-1]["identifier"] == "1234" and requested[-1]["as_of"] is None
+        assert requested[-1]["page"] == 0
         dialog.reset()
+        assert requested[-1]["quick"] == "24h" and requested[-1]["identifier"] == ""
         assert dialog.sort_field.currentText() == "Start time" and dialog.sort_direction.currentText() == "Newest first"
     finally:
         dialog.close()

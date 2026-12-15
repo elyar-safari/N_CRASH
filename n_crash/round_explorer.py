@@ -11,7 +11,7 @@ from .istanbul import ISTANBUL
 from .research_control import check_cancelled
 from .research_data import microseconds, receipt_instant, utc_text
 from .round_comparison import STOP, capture, clock_us, local_time
-from .round_id_history import HISTORY_RECEIPT, display, identifiers
+from .round_id_history import display, identifiers
 
 PAGE = 50
 SORTS = ("id", "date", "start", "stop", "duration", "score")
@@ -38,6 +38,9 @@ STOP_LINK = f"""EXISTS (SELECT 1 {MATCHING_CRASH_CONTEXT}
       AND r.round_id='feed-'||json_extract(p.body,'$.arguments[0].l')
       AND json_type(p.body,'$.arguments[0].ts')='integer'
       AND json_extract(p.body,'$.arguments[0].ts')*1000=receipt_instant(r.crashed)
+      AND json_type(p.body,'$.arguments[0].f') IN ('integer','real')
+      AND json_extract(p.body,'$.arguments[0].f')=r.multiplier
+      AND receipt_instant(m.observed)>=receipt_instant(r.crashed)
       AND receipt_instant(m.observed)<:as_of END)"""
 SORT_SQL = {"id": "numeric_id", "date": "report_date", "start": "started_us", "stop": "stop_us",
             "duration": "stop_us-started_us", "score": "multiplier"}
@@ -114,13 +117,13 @@ def history(path, *, start="", end="", quick="", identifier="", partial=False, m
                         "duplicate": "AND " + duplicate}[id_state]
         direction = "DESC" if descending else "ASC"
         # Indexed lexical window bounds are conservative. The stored game clock decides exact inclusion.
-        rows = snap.db.execute(f"""
+        query = f"""
             WITH candidates AS MATERIALIZED (
                 SELECT r.round_id, r.session_id, r.started, r.crashed, r.multiplier, r.evidence, r.first_seen,
                        receipt_instant(r.started) AS started_us, receipt_instant(r.crashed) AS crashed_us,
                        receipt_instant(s.started) AS session_us,
                        {START_RECEIPT} AS start_receipt,
-                       CASE WHEN r.evidence=:history THEN {HISTORY_RECEIPT} ELSE {RECEIPT_TIME} END AS result_receipt,
+                       {RECEIPT_TIME} AS result_receipt,
                        {STOP_LINK} AS has_stop
                 FROM rounds r JOIN capture_sessions s ON s.id=r.session_id
                 WHERE s.source='live' AND r.evidence IN (:live,:history)
@@ -137,24 +140,43 @@ def history(path, *, start="", end="", quick="", identifier="", partial=False, m
                        CAST(substr(round_id,6) AS INTEGER) AS numeric_id, istanbul_date(started_us) AS report_date
                 FROM candidates
                 WHERE start_receipt IS NOT NULL AND start_receipt<:as_of
-                  AND (multiplier IS NULL OR result_receipt<:as_of)
+                  AND (multiplier IS NULL OR (started_us<=result_receipt AND result_receipt<:as_of))
                   AND (session_us>=:stop OR (start_receipt<:stop
                        AND (crashed_us IS NULL OR crashed_us<:stop) AND (multiplier IS NULL OR result_receipt<:stop)))
             )
-            SELECT * FROM permitted ORDER BY {SORT_SQL[order]} {direction} NULLS LAST,
-                       started_us {direction}, round_id, session_id LIMIT :limit OFFSET :page
+        """
+        rows = snap.db.execute(query + f"""
+            SELECT r.*, {duplicate} AS repeated_id FROM permitted r
+            ORDER BY {SORT_SQL[order]} {direction} NULLS LAST,
+                     started_us {direction}, round_id, session_id LIMIT :limit OFFSET :page
             """, params).fetchall()
         snapshot = utc_text(snap.as_of)
+        protected = min(hi, snap.as_of) > STOP and (snap.frontier is None or lo <= snap.frontier)
+        reason = ""
+        if not rows:
+            if lo >= snap.as_of:
+                reason = "Unavailable · the window starts after the capture snapshot."
+            elif protected and lo >= STOP and (snap.frontier is None or hi <= snap.frontier):
+                reason = "Unavailable · protected research window."
+            elif page:
+                reason = "No further records on this page."
+            elif snap.db.execute(query + "SELECT EXISTS(SELECT 1 FROM candidates)", params).fetchone()[0]:
+                reason = "Excluded · no eligible rounds with verified event evidence."
+            else:
+                reason = "No Match · no recorded starts satisfy these filters."
     check_cancelled(cancel)
     results = [{"round_id": row["round_id"], "date": row["report_date"], "start": display(row["started"]),
                 "stop": display(row["crashed"]) if row["stop_us"] is not None else None,
                 "duration_us": row["stop_us"] - row["started_us"] if row["stop_us"] is not None else None,
+                "repeated_id": bool(row["repeated_id"]),
                 "multiplier": row["multiplier"], "session_id": row["session_id"], "evidence": row["evidence"],
-                "start_original": row["started"], "stop_original": row["crashed"],
+                "start_original": row["started"], "stop_original": row["crashed"] if row["stop_us"] is not None else None,
                 "start_receipt": utc_text(row["start_receipt"]),
                 "result_receipt": utc_text(row["result_receipt"]) if row["result_receipt"] is not None else None,
                 "first_seen_original": row["first_seen"]} for row in rows[:limit]]
     return {"rows": results, "as_of": snapshot, "first": first.replace(tzinfo=None).isoformat(),
             "last": last.replace(tzinfo=None).isoformat(), "page": page,
-            "next": page+1 if len(rows) > limit else None, "limitations": NOTE}
+            "next": page+1 if len(rows) > limit else None, "limitations": NOTE,
+            "empty_reason": reason, "protected_window": protected, "protected_sessions": len(snap.sessions),
+            "repeated_ids_on_page": sum(row["repeated_id"] for row in results)}
 

@@ -43,6 +43,7 @@ class RoundExplorer(Qt.QWidget):
         super().__init__()
         self.desktop = desktop
         self.result = self.applied = None
+        self.pending = False
         self.order, self.descending = "start", True
         outer = Qt.QVBoxLayout(self)
         ordering = Qt.QHBoxLayout()
@@ -124,12 +125,13 @@ class RoundExplorer(Qt.QWidget):
         row_actions = Qt.QHBoxLayout()
         layout.addLayout(row_actions)
         self.button("Open record", lambda: self.inspect(self.records.currentRow()), row_actions)
-        self.button("Use selected as reference", self.use_reference, row_actions)
+        self.use_button = self.button("Use selected as reference", self.use_reference, row_actions)
         row_actions.addStretch()
         self.previous = self.button("Previous page", lambda: self.page(-1), row_actions)
         self.next = self.button("Next page", lambda: self.page(1), row_actions)
         self.previous.setEnabled(False)
         self.next.setEnabled(False)
+        self.controls = [self.filters, self.sort_field, self.sort_direction, self.use_button]
         actions = Qt.QGridLayout()
         outer.addLayout(actions)
         for column, (label, handler) in enumerate((
@@ -138,7 +140,9 @@ class RoundExplorer(Qt.QWidget):
                 ("Cancel", self.desktop.time_research.cancel_work))):
             button = Qt.QPushButton(label)
             button.clicked.connect(handler)
-            actions.addWidget(button, 0, column)
+            actions.addWidget(button, column // 3, column % 3)
+            if column != 5:
+                self.controls.append(button)
             if column == 0:
                 self.apply_button = button
             elif column == 5:
@@ -146,6 +150,20 @@ class RoundExplorer(Qt.QWidget):
         self.cancel_button.setEnabled(False)
         self.status = Qt.QLabel(NOTE, wordWrap=True)
         outer.addWidget(self.status)
+        for date, time in (self.first, self.last):
+            date.dateChanged.connect(self.changed)
+            time.timeChanged.connect(self.changed)
+        for field in (self.minimum, self.maximum, self.identifier):
+            field.textChanged.connect(self.changed)
+        self.id_state.currentIndexChanged.connect(self.changed)
+        self.quick.currentIndexChanged.connect(self.changed)
+        self.partial.toggled.connect(self.changed)
+
+    def changed(self):
+        self.pending = True
+        for button in (self.previous, self.next, self.use_button):
+            button.setEnabled(False)
+        self.status.setText("Filters changed. Select Apply to update the displayed rounds.")
 
     def button(self, label, handler, layout):
         button = Qt.QPushButton(label)
@@ -158,7 +176,7 @@ class RoundExplorer(Qt.QWidget):
         self.filter_toggle.setText("Hide filters" if visible else "Show filters")
 
     def refresh(self):
-        if self.result is None and self.desktop.time_research.cancel is None:
+        if self.result is None and not self.pending and self.desktop.time_research.cancel is None:
             self.apply()
 
     def apply(self):
@@ -195,7 +213,7 @@ class RoundExplorer(Qt.QWidget):
         self.apply()
 
     def page(self, delta):
-        if self.result is not None:
+        if self.result is not None and not self.pending:
             self.load(self.applied, self.result["page"] + delta, self.result["as_of"])
 
     def sort_by(self, column):
@@ -218,7 +236,7 @@ class RoundExplorer(Qt.QWidget):
             self.status.setText("Wait for the current historical query or cancel it.")
             return
         self.show_sort(order, descending)
-        if self.result is not None:
+        if self.result is not None and not self.pending:
             self.load(dict(self.applied, order=order, descending=descending), 0, self.result["as_of"])
 
     def load(self, parameters, page=0, snapshot=None):
@@ -226,7 +244,7 @@ class RoundExplorer(Qt.QWidget):
         if panel.cancel is not None:
             self.status.setText("Wait for the current historical query or cancel it.")
             return
-        for control in (self.apply_button, self.sort_field, self.sort_direction):
+        for control in self.controls:
             control.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.previous.setEnabled(False)
@@ -234,25 +252,37 @@ class RoundExplorer(Qt.QWidget):
         self.status.setText("Reading verified game-event starts…")
 
         def finish():
-            for control in (self.apply_button, self.sort_field, self.sort_direction):
+            for control in self.controls:
                 control.setEnabled(True)
             self.cancel_button.setEnabled(False)
-            self.previous.setEnabled(self.result is not None and self.result["page"] > 0)
-            self.next.setEnabled(self.result is not None and self.result["next"] is not None)
+            active = self.result is not None and not self.pending
+            self.use_button.setEnabled(active)
+            self.previous.setEnabled(active and self.result["page"] > 0)
+            self.next.setEnabled(active and self.result["next"] is not None)
 
         def done(result):
             self.result, self.applied = result, parameters
+            self.pending = False
             self.show_sort(parameters["order"], parameters["descending"])
             for fields, value in ((self.first, result["first"]), (self.last, result["last"])):
                 write_clock(fields, datetime.fromisoformat(value))
             prepare_rows(self.records, [(row["round_id"], row["date"], clock(row["start"], row["date"]),
                                          clock(row["stop"], row["date"]), seconds(row["duration_us"]),
                                          score(row["multiplier"])) for row in result["rows"]])
+            self.records.scrollToTop()
+            for i, row in enumerate(result["rows"]):
+                if row.get("repeated_id"):
+                    self.records.item(i, 0).setToolTip(f"Repeated ID · capture session {row['session_id']}")
             finish()
             count = len(result["rows"])
             first, last = result["first"].replace("T", " "), result["last"].replace("T", " ")
-            self.status.setText(f"{first} to {last} Istanbul · end excluded · Page {result['page']+1} "
-                                f"· {count} rows" if count else f"No permitted rounds in {first} to {last} Istanbul.")
+            message = (f"Page {result['page']+1} · {count} {'row' if count == 1 else 'rows'}"
+                       if count else result.get("empty_reason", "No Match"))
+            if result.get("repeated_ids_on_page"):
+                message += f" · {result['repeated_ids_on_page']} rows with repeated IDs, shown separately"
+            if result.get("protected_window") or result.get("protected_sessions"):
+                message += " · Protected cohorts excluded"
+            self.status.setText(f"{first} to {last} Istanbul · end excluded · {message}")
 
         def failed(error):
             if self.applied is not None:
@@ -268,7 +298,7 @@ class RoundExplorer(Qt.QWidget):
 
     def use_reference(self):
         row = self.row(self.records.currentRow())
-        if row is None or row["multiplier"] is None:
+        if self.pending or row is None or row["multiplier"] is None:
             self.status.setText("Select a completed round with a verified start and final score.")
             return
         self.desktop.time_research.round_comparison.set_reference(row)

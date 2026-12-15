@@ -120,7 +120,11 @@ class TimeResearch(Panel):
         self.build_captured_comparison()
         self.round_comparison = RoundComparison(self)
         self.round_id_history = RoundIDHistory(self)
-        self.tabs.addTab(self.round_comparison, "Same start time")
+        self.comparison_tab = Qt.QWidget()
+        host = Qt.QVBoxLayout(self.comparison_tab)
+        host.setContentsMargins(0, 0, 0, 0)
+        host.addWidget(self.round_comparison)
+        self.tabs.addTab(self.comparison_tab, "Same start time")
         self.tabs.addTab(self.round_id_history, "Round IDs")
         self.intelligence = ResearchIntelligence(desktop, self)
         self.tabs.addTab(self.intelligence, "Research Intelligence")
@@ -316,15 +320,15 @@ class TimeResearch(Panel):
         if self.date_source.currentData() == "captured":
             self.tabs.setCurrentWidget(self.captured_tab)
         elif self.date_source.currentData() == "rounds":
-            self.tabs.setCurrentWidget(self.round_comparison)
+            self.tabs.setCurrentWidget(self.comparison_tab)
         elif self.date_source.currentData() == "ids":
             self.tabs.setCurrentWidget(self.round_id_history)
-        elif self.tabs.currentWidget() in (self.captured_tab, self.round_comparison, self.round_id_history):
+        elif self.tabs.currentWidget() in (self.captured_tab, self.comparison_tab, self.round_id_history):
             self.tabs.setCurrentIndex(0)
 
     def show_scope_controls(self):
         tab = self.tabs.currentWidget()
-        scopes = {self.captured_tab: "captured", self.round_comparison: "rounds", self.round_id_history: "ids"}
+        scopes = {self.captured_tab: "captured", self.comparison_tab: "rounds", self.round_id_history: "ids"}
         with QtCore.QSignalBlocker(self.date_source):
             source = scopes.get(tab, "development")
             self.date_source.setCurrentIndex(self.date_source.findData(source))
@@ -334,7 +338,7 @@ class TimeResearch(Panel):
                        self.clock_button, self.export_button):
             widget.setVisible(development)
         self.cancel_button.setVisible(development or self.cancel is not None and tab not in
-                                      (self.round_comparison, self.round_id_history))
+                                      (self.comparison_tab, self.round_id_history))
 
     def update_date_source_note(self):
         if self.date_source.currentData() == "captured":

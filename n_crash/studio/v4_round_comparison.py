@@ -19,9 +19,11 @@ PAGE = 50
 MODES = (("Same start time across dates", "score"), ("Closest reference round", "reference"), ("Exact clock target", "exact"),
          ("Time window", "window"), ("Round-by-round", "chronological"),
          ("Same clock time", "same-clock"), ("Custom tolerance and filters", "custom"))
-SORTS = (("Closest match", "match"), ("Date / oldest first", "date"), ("Date / newest first", "newest"),
-         ("Signed time difference", "difference"), ("Round ID", "id"), ("Multiplier", "multiplier"))
-SCORE_COLUMNS = ("Round ID", "Date", "Actual start time", "Final score", "Difference (s)")
+SORTS = (("Closest time match", "closest"), ("Date newest first", "newest"), ("Date oldest first", "date"),
+         ("Highest score", "highest"), ("Lowest score", "lowest"), ("Round ID", "id"),
+         ("Signed time difference", "difference"))
+SCORE_COLUMNS = ("Round ID", "Date", "Start time", "Stop time", "Duration (s)", "Final score",
+                 "Signed Δ (s)", "Absolute Δ (s)", "Match status")
 DETAIL_COLUMNS = ("Reference date", "Reference ID", "Reference start", "Comparison date", "Actual start",
            "Difference (s)", "Round ID", "Multiplier", "Stop", "Duration (s)", "Verification / match")
 CHARTS = ("Reference clock", "Historical multipliers", "Signed difference", "Start / stop timeline",
@@ -32,8 +34,8 @@ def date_picker(day):
     return Qt.QDateEdit(QtCore.QDate(day), calendarPopup=True, displayFormat="yyyy-MM-dd")
 
 
-def table(columns):
-    widget = Qt.QTableWidget(0, len(columns))
+def table(columns, *, frozen=False):
+    widget = (ScoreTable if frozen else Qt.QTableWidget)(0, len(columns))
     widget.setHorizontalHeaderLabels(columns)
     widget.setAlternatingRowColors(True)
     widget.setEditTriggers(Qt.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -43,7 +45,53 @@ def table(columns):
     return widget
 
 
+class ScoreTable(Qt.QTableWidget):
+    """Keep the four identifying columns in view when scrolling horizontally."""
+
+    def __init__(self, rows, columns):
+        super().__init__(rows, columns)
+        self.fixed = Qt.QTableView(self)
+        self.fixed.setStyleSheet("""
+            QTableView { background:#111827; alternate-background-color:#151F30;
+                         selection-background-color:#233C64; color:#F8FAFC; border:none; }
+            QTableView::item { padding:3px 6px; }
+        """)
+        self.fixed.setModel(self.model())
+        self.fixed.setSelectionModel(self.selectionModel())
+        self.fixed.setSelectionBehavior(Qt.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.fixed.setEditTriggers(Qt.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.fixed.setAlternatingRowColors(True)
+        self.fixed.setFrameShape(Qt.QFrame.Shape.NoFrame)
+        self.fixed.verticalHeader().hide()
+        self.fixed.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.fixed.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.fixed.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollMode(Qt.QAbstractItemView.ScrollMode.ScrollPerPixel)
+        for column in range(4, columns):
+            self.fixed.hideColumn(column)
+        self.horizontalHeader().sectionResized.connect(self.sync_columns)
+        self.horizontalHeader().setStretchLastSection(True)
+        self.verticalScrollBar().valueChanged.connect(self.fixed.verticalScrollBar().setValue)
+        self.fixed.verticalScrollBar().valueChanged.connect(self.verticalScrollBar().setValue)
+        self.fixed.clicked.connect(lambda index: self.cellClicked.emit(index.row(), index.column()))
+
+    def sync_columns(self):
+        for i in range(4):
+            self.fixed.setColumnWidth(i, self.columnWidth(i))
+        rect = self.viewport().geometry()
+        self.fixed.horizontalHeader().setFixedHeight(self.horizontalHeader().height())
+        self.fixed.setGeometry(rect.x(), self.frameWidth(), sum(self.columnWidth(i) for i in range(4)),
+                               rect.height() + self.horizontalHeader().height())
+        self.fixed.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.sync_columns()
+
+
 def prepare_rows(widget, rows):
+    widget.clearSelection()
+    widget.setCurrentCell(-1, -1)
     widget.setRowCount(len(rows))
     for index, values in enumerate(rows):
         for column, value in enumerate(values):
@@ -161,7 +209,9 @@ class ReferencePicker(Qt.QDialog):
             self.result, self.rows = result, result["items"]
             prepare_rows(self.list, [(r["start"], r["round_id"], r["multiplier"], r["stop"], r["verification"])
                                      for r in self.rows])
-            self.info.setText(f'{result["total"]:,} eligible rounds · page {offset // PAGE + 1}' if self.rows else result["status"])
+            label = f'{result["total"]:,} eligible rounds · page {offset // PAGE + 1}' if self.rows else result["status"]
+            reasons = ", ".join(f"{n} {key.replace('_', ' ')}" for key, n in result["excluded"].items() if n)
+            self.info.setText(label + (f" · Excluded: {reasons}" if reasons else ""))
             self.previous.setEnabled(offset > 0)
             self.following.setEnabled(result["next"] is not None)
             if self.rows:
@@ -217,13 +267,14 @@ class RoundComparison(Qt.QWidget):
         self.end = Qt.QLineEdit("14:00", placeholderText="Blank ends at next midnight")
         self.reference_id = Qt.QLineEdit(placeholderText="Optional original round ID")
         self.reference_day.dateChanged.connect(lambda: self.reference_id.clear())
-        self.at.textEdited.connect(lambda: self.reference_id.clear())
+        self.at.textChanged.connect(lambda: self.reference_id.clear())
         self.reference_name = Qt.QLabel("Using the entered clock time", wordWrap=True)
         self.reference_id.textChanged.connect(
             lambda value: self.reference_name.setText(f"Selected round {value}" if value else "Using the entered clock time"))
-        self.tolerance = choice([(f"±{n} seconds", n) for n in (5, 10, 15, 30, 60)]
+        self.tolerance = choice([("Exact second (0 s)", 0)] + [(f"±{n} seconds", n) for n in (5, 10, 15, 30, 60)]
                                 + [("±2 minutes", 120), ("±5 minutes", 300), ("Custom seconds", -1)])
-        self.tolerance.setCurrentIndex(3)
+        self.tolerance.setCurrentIndex(self.tolerance.findData(30))
+        self.tolerance.setToolTip("Zero requires identical start times, including any stored fractions of a second.")
         self.custom = Qt.QSpinBox()
         self.custom.setRange(0, 86400)
         self.custom.setValue(30)
@@ -276,18 +327,18 @@ class RoundComparison(Qt.QWidget):
         compare_form.addRow("Add or remove a date", selected_actions)
         compare_form.addRow("Filter result by ID", self.identifier)
         compare_form.addRow("Multiplier range", scores)
-        compare_form.addRow("Sort (within date)", self.order)
+        compare_form.addRow("Sort results", self.order)
         compare_form.addRow("Day of week", self.weekday)
         self.selected_actions = selected_actions
         self.score_fields = scores
         self.button("Today vs yesterday", self.today_yesterday, compare_form)
         actions = Qt.QHBoxLayout()
         outer.addLayout(actions)
-        self.edit_button = self.button("Hide comparison filters", self.toggle_filters, actions)
+        self.edit_button = self.button("Hide filters", self.toggle_filters, actions)
         self.run_button = self.button("Compare rounds", self.run, actions)
         self.cancel_button = self.button("Cancel", panel.cancel_work, actions)
         self.cancel_button.setEnabled(False)
-        self.save_button = self.button("Export CSV / Excel…", self.save, actions)
+        self.save_button = self.button("Export…", self.save, actions)
         self.save_button.setEnabled(False)
         self.info = Qt.QLabel("Choose a reference time and comparison dates, then select Compare rounds.", wordWrap=True)
         outer.addWidget(self.info)
@@ -296,16 +347,18 @@ class RoundComparison(Qt.QWidget):
         results = Qt.QWidget()
         rows = Qt.QVBoxLayout(results)
         self.views.addTab(results, "Round scores")
-        self.table = table(SCORE_COLUMNS)
+        self.table = table(SCORE_COLUMNS, frozen=True)
         self.table.setAccessibleName("Round scores by Istanbul start time")
-        self.table.horizontalHeader().setSectionResizeMode(Qt.QHeaderView.ResizeMode.Stretch)
-        self.table.horizontalHeaderItem(4).setToolTip("Signed seconds from the reference clock time")
+        self.table.horizontalHeader().setSectionResizeMode(Qt.QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setMinimumSectionSize(65)
+        self.table.horizontalHeaderItem(6).setToolTip("Seconds earlier (−) or later (+) than the reference start")
+        self.table.horizontalHeaderItem(7).setToolTip("Absolute distance from the reference start in seconds")
         rows.addWidget(self.table, 1)
-        self.table.cellDoubleClicked.connect(self.inspect)
+        self.table.cellClicked.connect(self.inspect)
         self.detail_table = table(DETAIL_COLUMNS)
         for index, width in enumerate((105, 116, 116, 120, 116, 105, 116, 90, 128, 106, 275)):
             self.detail_table.setColumnWidth(index, width)
-        self.detail_table.cellDoubleClicked.connect(self.inspect)
+        self.detail_table.cellClicked.connect(self.inspect)
         row_actions = Qt.QHBoxLayout()
         rows.addLayout(row_actions)
         self.button("Open record", lambda: self.inspect(self.table.currentRow()), row_actions)
@@ -332,6 +385,27 @@ class RoundComparison(Qt.QWidget):
         self.detail_tab = self.views.addTab(self.detail_table, "Detailed records")
         self.views.currentChanged.connect(lambda index: self.draw_chart() if index == self.chart_tab else None)
         self.show_fields()
+        for field in self.filters.findChildren(Qt.QLineEdit):
+            if not isinstance(field.parentWidget(), Qt.QAbstractSpinBox):
+                field.textChanged.connect(self.invalidate)
+        for field in (self.reference_day, self.first, self.last):
+            field.dateChanged.connect(self.invalidate)
+        for field in (self.mode, self.preset, self.tolerance, self.order, self.weekday):
+            field.currentIndexChanged.connect(self.invalidate)
+        self.custom.valueChanged.connect(self.invalidate)
+        self.advanced.toggled.connect(self.invalidate)
+
+    def invalidate(self):
+        if self.result is None:
+            return
+        self.result = None
+        for widget in (self.previous, self.following, self.save_button):
+            widget.setEnabled(False)
+        for grid in (self.table, self.detail_table, self.heat):
+            grid.setRowCount(0)
+        self.plot.chart().removeAllSeries()
+        self.views.setCurrentIndex(0)
+        self.info.setText("Selection changed. Choose Compare rounds to apply it.")
 
     def button(self, title, callback, parent):
         button = Qt.QPushButton(title)
@@ -345,7 +419,7 @@ class RoundComparison(Qt.QWidget):
     def toggle_filters(self):
         visible = self.filters.isHidden()
         self.filters.setVisible(visible)
-        self.edit_button.setText("Hide comparison filters" if visible else "Edit comparison filters")
+        self.edit_button.setText("Hide filters" if visible else "Edit filters")
         self.scroll_area.verticalScrollBar().setValue(0)
 
     def show_fields(self):
@@ -359,7 +433,7 @@ class RoundComparison(Qt.QWidget):
         custom_filters = advanced and self.mode.currentData() != "score"
         for field in (self.extra, self.selected_actions):
             self.compare_form.setRowVisible(field, self.preset.currentData() == 0 or custom_filters)
-        for field in (self.identifier, self.score_fields, self.weekday, self.order):
+        for field in (self.identifier, self.score_fields, self.weekday):
             self.compare_form.setRowVisible(field, custom_filters)
         self.views.setTabVisible(self.chart_tab, advanced)
         self.views.setTabVisible(self.detail_tab, advanced)
@@ -401,13 +475,15 @@ class RoundComparison(Qt.QWidget):
             self.info.setText(error)
             done(None, error)
             return
-        self.run_button.setEnabled(False)
+        for widget in (self.run_button, self.filters, self.advanced, self.views, self.edit_button):
+            widget.setEnabled(False)
         self.save_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.info.setText(message)
 
         def finish():
-            self.run_button.setEnabled(True)
+            for widget in (self.run_button, self.filters, self.advanced, self.views, self.edit_button):
+                widget.setEnabled(True)
             self.save_button.setEnabled(self.result is not None)
             self.cancel_button.setEnabled(False)
 
@@ -442,8 +518,9 @@ class RoundComparison(Qt.QWidget):
                 float(self.minimum.text()) if custom_filters and self.minimum.text().strip() else None,
                 float(self.maximum.text()) if custom_filters and self.maximum.text().strip() else None,
                 self.custom.value() if self.tolerance.currentData() == -1 else self.tolerance.currentData(),
-                self.order.currentData() if custom_filters else "match",
+                self.order.currentData(),
                 self.weekday.currentData() if custom_filters and self.weekday.currentData() != -1 else None,
+                score_order=self.order.currentData(),
             )
             self.query.validate()
         except ValueError as error:
@@ -464,6 +541,8 @@ class RoundComparison(Qt.QWidget):
             self.previous.setEnabled(offset > 0)
             self.following.setEnabled(result["next"] is not None)
             self.render()
+            if fresh:
+                self.views.setCurrentIndex(0)
             if fresh and not self.filters.isHidden():
                 self.toggle_filters()
         self.work(lambda token: compare(path, query, offset, PAGE, as_of=as_of, cancel=token),
@@ -477,33 +556,55 @@ class RoundComparison(Qt.QWidget):
             row = entry["round"] or {}
             delta = entry["difference_us"]
             difference = (f'{float(seconds(delta)):+.6f}'.rstrip("0").rstrip(".") if delta else "0") if delta is not None else None
-            start = short_clock(row.get("start")) if row else entry["status"]
+            start = short_clock(row.get("start"))
             multiplier = str(row["multiplier"]).removesuffix(".0") + "×" if row else None
-            scores.append((row.get("round_id"), entry["date"], start, multiplier, difference))
+            stop = short_clock(row.get("stop"))
+            if stop and row["stop"][:10] != entry["date"]:
+                days_later = (date.fromisoformat(row["stop"][:10]) - date.fromisoformat(entry["date"])).days
+                stop += f" (+{days_later}d)"
+            identity = row.get("round_id") or ("No Match" if entry["status"] == "No Match" else "Unavailable")
+            status = entry["status"]
+            if not row and status == "No Match" and any(entry.get("excluded", {}).values()):
+                status += " · excluded evidence"
+            scores.append((identity, entry["date"], start, stop, seconds(row.get("duration_us")),
+                           multiplier, difference, seconds(entry["absolute_difference_us"]), status))
             products.append((
                 config["reference_date"], ref.get("round_id"), short_clock(ref.get("start")), entry["date"],
                 start, difference, row.get("round_id"), row.get("multiplier"), short_clock(row.get("stop"), row.get("date")),
                 seconds(row.get("duration_us")), " · ".join(filter(None, (entry["status"], row.get("verification")))),
             ))
         prepare_rows(self.table, scores)
+        self.table.resizeColumnsToContents()
+        self.table.sync_columns()
+        self.table.scrollToTop()
+        self.table.horizontalScrollBar().setValue(0)
         prepare_rows(self.detail_table, products)
         for index, entry in enumerate(self.result["rows"]):
             if entry["round"]:
                 if entry["status"] == "Reference round":
                     self.table.item(index, 0).setToolTip("Selected reference round")
-                item = self.table.item(index, 3)
+                if entry["round"]["stop"]:
+                    self.table.item(index, 3).setToolTip(entry["round"]["stop"])
+                item = self.table.item(index, 5)
                 font = item.font()
                 font.setBold(True)
                 item.setFont(font)
                 item.setForeground(QtGui.QColor("#93ead3"))
-        reference = f'{ref["round_id"]} · {ref["start"]} · {ref["multiplier"]}×' if ref else (
+        reference = f'{ref["round_id"]} · {ref["date"]} {short_clock(ref["start"])} Istanbul · {ref["multiplier"]}×' if ref else (
             f'{config["reference_date"]} at {self.executed_query.at.isoformat()} Istanbul' if
             config["target_clock_us"] is not None else config["mode"])
         tolerance = f' · ±{config["tolerance_seconds"]} s' if config["target_clock_us"] is not None else ""
         days = config["comparison_dates"]
         dates = ", ".join(days) if len(days) <= 3 else f"{len(days)} dates from {days[0]} through {days[-1]}"
-        self.info.setText(f"{reference}{tolerance} · Comparison dates: {dates} · Page {self.offset // PAGE + 1}")
-        self.info.setToolTip(", ".join(days))
+        excluded = config["excluded"]
+        conflicts = excluded.get("conflicting_id_or_event", 0)
+        duplicates = excluded.get("duplicate_capture", 0)
+        other = sum(excluded.values()) - conflicts - duplicates
+        self.info.setText(f"{reference}{tolerance} · {dates} · Page {self.offset // PAGE + 1}\n"
+                          f"Excluded · Duplicates {duplicates} · Conflicts {conflicts} · Unverified {other} · "
+                          f"Protected dates {len(config['protected_dates'])} · Reserved sessions {config['protected_sessions']}")
+        protected = ", ".join(config["protected_dates"]) or "None"
+        self.info.setToolTip(", ".join(days) + f"\nProtected dates: {protected}\n" + self.result["limitations"])
         if self.views.currentIndex() == self.chart_tab:
             self.draw_chart()
 
