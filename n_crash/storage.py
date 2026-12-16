@@ -19,10 +19,15 @@ from .ingress import WITHHELD, append_receipt, normalize_timestamp
 def project_root():
     if not getattr(sys, "frozen", False):
         return Path(__file__).resolve().parents[1]
-    binding = Path(sys._MEIPASS) / "project-root.txt"
+    executable = Path(sys.executable).resolve()
+    bundle = Path(sys._MEIPASS)
+    binding = bundle / f"{executable.stem}.project-root.txt"
     if not binding.is_file():
-        return Path(sys.executable).resolve().parents[2]
-    root = Path(binding.read_text(encoding="utf-8").strip())
+        binding = bundle / "project-root.txt"
+    if not binding.is_file():
+        return executable.parents[2]
+    location = binding.read_text(encoding="utf-8").strip()
+    root = executable.parent if location == "." else Path(location)
     if not root.is_absolute() or not (root / "data" / "databases" / "capture.sqlite3").is_file():
         raise RuntimeError("The N_CRASH project folder has moved. Restore the original installation path before starting this release.")
     return root.resolve()

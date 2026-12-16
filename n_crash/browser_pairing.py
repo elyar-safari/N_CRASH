@@ -24,7 +24,14 @@ def sign(key, purpose, *fields):
 
 class WindowsPairing:
     def __init__(self, database):
-        identity = sha256(str(Path(database).resolve()).casefold().encode()).hexdigest()
+        database = Path(database).resolve()
+        binding = database.with_suffix(".pairing-id")
+        if binding.is_file():
+            identity = binding.read_text(encoding="ascii").strip()
+            if not PROOF.fullmatch(identity):
+                raise ValueError("The saved Chrome pairing identity is invalid.")
+        else:
+            identity = sha256(str(database).casefold().encode()).hexdigest()
         self.target = "N_CRASH Chrome capture " + identity
         self.port = 20000 + int(identity[:8], 16) % 28000
 

@@ -17,6 +17,7 @@ from time import monotonic
 
 from .ai_assistant import load_key
 from .provider_resources import DEFAULT_MEMORY_MIB, MemorySample, require_available, validate_memory
+from .storage import ROOT
 from .windows_job import WorkerMemory
 
 
@@ -90,7 +91,9 @@ def find_executable(provider):
         raise ValueError("Select a registered research provider.")
     name = provider + ".exe"
     found = shutil.which(name)
-    candidates = [Path(found)] if found else []
+    candidates = [ROOT / "runtime" / "providers" / name]
+    if found:
+        candidates.append(Path(found))
     candidates.append(Path.home() / ".local" / "bin" / name)
     return next((str(path.resolve()) for path in candidates if path.is_file()), None)
 

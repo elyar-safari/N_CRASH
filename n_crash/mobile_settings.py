@@ -85,6 +85,9 @@ class MobileSettings(Qt.QWidget):
 
     @property
     def python(self):
+        bundled = ROOT / "runtime" / "mobile-python" / "python.exe"
+        if bundled.is_file():
+            return bundled
         return self.state / "venv" / "Scripts" / "python.exe"
 
     def showEvent(self, event):
@@ -126,7 +129,7 @@ class MobileSettings(Qt.QWidget):
         source = ROOT
         if getattr(sys, "frozen", False):
             try:
-                source = Path(json.loads((self.state / "config.json").read_text(encoding="utf-8"))["source"])
+                source = (ROOT / json.loads((self.state / "config.json").read_text(encoding="utf-8"))["source"]).resolve()
             except (OSError, ValueError, KeyError):
                 pass
         self.operation = command

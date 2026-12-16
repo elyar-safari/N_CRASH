@@ -11,6 +11,12 @@ Run the ordinary tests with `python -m pytest` from the project root. Recorded-d
 
 The Studio V3 PWA runs from the Windows project over private HTTPS. Open **Settings → Mobile Companion** in Windows Studio to manage the service, pairing, and device authorization. [Windows setup and Safari installation](docs/MOBILE_INSTALL.md) · [Mobile security](docs/MOBILE_SECURITY.md)
 
+### Standalone Windows folder
+
+Keep the release executable, `_internal`, and `data` in the same Windows folder. Set `_internal/<executable-stem>.project-root.txt` to `.` to resolve the project root beside that executable. When transferring an active capture database, use SQLite's backup API so the copy includes committed WAL transactions. The release uses the copy at `data/databases/capture.sqlite3`.
+
+For the mobile companion, include `mobile/dist`, the `n_crash` Python package, and an interpreter with the companion dependencies at `runtime/mobile-python/python.exe`. Set the companion configuration's `source` to `.` and its `database` to `data/databases/capture.sqlite3`. The existing Windows Tailscale connection serves private HTTPS. The Chromium capture extension can be loaded from the release's `chrome_extension` folder.
+
 ## Start
 
 From PowerShell in the project directory:

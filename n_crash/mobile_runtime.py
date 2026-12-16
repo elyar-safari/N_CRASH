@@ -49,6 +49,10 @@ def is_up():
         return False
 
 
+def capture_path(config):
+    return (ROOT / config.get("database", "")).resolve()
+
+
 @contextmanager
 def control(state):
     import msvcrt
@@ -75,7 +79,7 @@ def status(state):
     return {"running": running, "local": local, "remote": config.get("remote"),
             "tailnet_only": bool(config.get("tailnet_only")),
             "security": ("Set the capture path with Setup_N_CRASH_Mobile.ps1 and open Windows Studio to check it."
-                         if config and not Path(config.get("database", "")).is_file() else
+                         if config and not capture_path(config).is_file() else
                          "HTTPS only on configured addresses · pairing required" if running else
                          "Select Start server in Windows Settings to make the private endpoint available."
                          if config.get("local") or config.get("remote") else
@@ -92,7 +96,7 @@ def configure(args):
     tailnet_only = args.tailnet_only or bool(old.get("tailnet_only"))
     if tailnet_only and (not remote or args.lan_ip):
         raise ValueError("Tailnet-only mode needs a Tailscale HTTPS address and disables the direct LAN listener.")
-    database = args.database or old.get("database") or DATA / "databases" / "capture.sqlite3"
+    database = args.database or (capture_path(old) if old.get("database") else DATA / "databases" / "capture.sqlite3")
     config = {"source": str(ROOT), "database": str(Path(database).resolve()), "remote": remote,
               "local": old.get("local"), "lan_ip": old.get("lan_ip"), "tailnet_only": tailnet_only}
     result = {}
@@ -174,7 +178,7 @@ async def serve(state, run):
     ]:
         if address is None or (port == LAN_PORT and config.get("tailnet_only")):
             continue
-        app = create_app(Path(config["database"]), state, web, (origin,) if origin else (), port,
+        app = create_app(capture_path(config), state, web, (origin,) if origin else (), port,
                          require_tailnet=bool(config.get("tailnet_only")))
         server = uvicorn.Server(uvicorn.Config(app, host=address, port=port, proxy_headers=False, access_log=False,
                                              server_header=False, ws="websockets-sansio",
@@ -228,7 +232,7 @@ def check_serve_route(origin, settings):
 
 
 def capture_available(config):
-    path = Path(config.get("database", "")).resolve()
+    path = capture_path(config)
     if not path.is_file():
         return False
     try:
