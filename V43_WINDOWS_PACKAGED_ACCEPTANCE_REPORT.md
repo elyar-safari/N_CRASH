@@ -1,5 +1,11 @@
 # N_CRASH V4.3 Windows packaged acceptance
 
+## 2026-12-16 · final package attribution
+
+The existing separate executable counts as the schema **15** engineering candidate. Its manifest recorded build-time base revision `93a0caea888eb247b818d54471ef5af1cc2e3dee`. All 239 manifest source files and 12 shipped extension files were rehashed against `eb1f678b73adede9a07fac1b353327ae7690f585` and matched. This follow-up reused the verified executable and left the installed standalone in place. The migrated-copy smoke test used a schema 15 copy originally captured under schema 13. [Source and package identity](V43_SOURCE_AND_PACKAGE_IDENTITY.md)
+
+The packaged checks below used disposable data or intercepted local Chrome fixtures. The later live run recorded the regular Chrome relay operating with the older installed executable and a schema 13 capture database. Candidate live-provider and physical iPhone acceptance remain BLOCKED. [Live acceptance](V43_LIVE_CAPTURE_ACCEPTANCE.md) · [Mobile acceptance](V43_MOBILE_ACCEPTANCE.md)
+
 The named evidence files are in the local acceptance distribution under `acceptance-evidence`.
 
 ## Executable identity

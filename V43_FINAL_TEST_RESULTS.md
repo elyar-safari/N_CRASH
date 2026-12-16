@@ -1,14 +1,27 @@
 # N_CRASH V4.3 final test results
 
-The named evidence files are in the local acceptance distribution under `acceptance-evidence`.
+## 2026-12-16 · acceptance follow-up at `eb1f678b73adede9a07fac1b353327ae7690f585`
 
-## Test scope
+| Run | Passed | Failed | Skipped | Time |
+| --- | ---: | ---: | ---: | ---: |
+| Focused occurrence, migration, historical comparison, Formula Lab and dataset regression selection | 74 | 0 | 11 | 54.93 seconds |
+| Captured-window check on the existing disposable recording copy | 1 | 0 | 0 | 9.38 seconds |
+| Independent XLSX and legacy-cohort fixture probe | 1 | 0 | 0 | 8.74 seconds wall time |
+| Focused mobile API selection | 11 | 0 | 0 | 48.80 seconds |
 
-The source is the local current `main` checkout based on `93a0cae`, including the integrity fixes and the occurrence-view and reconnection follow-up. The repository suite runs the `tests` collection in `pyproject.toml`. Browser acceptance explicitly enables `N_CRASH_CHROME_TEST=1`. The companion suite runs `mobile/tests` against a production-mode Vite build made from the existing lock and served from a disposable directory. Node executes the relay, spool, projection and history tests. The exact packaged executable is tested in a separate distribution with disposable data.
+The independent workbook check verified distinct occurrence keys for the reference and result with one shared provider ID. Its fixture had two occurrence rows and one Formula Lab loader row. The fixture database digest stayed unchanged during reading. The prior full and opt-in suites below belong to the earlier executable acceptance snapshot, whose runtime source now matches the audited commit. The follow-up selected relevant suites. One of the focused run's skips passed on the disposable recording rerun, leaving ten private expectations cases in that selection. The mobile API rerun used the existing locked dependency overlay after a desktop-only environment failed to collect the suite because FastAPI was absent. The passing selection deselected 12 other mobile API cases and emitted one dependency warning. [Legacy compatibility matrix](V43_LEGACY_COMPATIBILITY_MATRIX.md)
+
+The new regular Chrome observation reconciled ten consecutive lifecycles on the installed schema 13 build. The private companion HTTPS endpoint passed from Windows. Neither result substitutes for live use of the schema 15 candidate or physical iPhone testing. Receipts are `occurrence-compatibility.junit.xml`, `occurrence-xlsx-contract.json`, `captured-clock-recording.junit.xml`, `mobile-api-with-lock.junit.xml`, `live-capture-aggregate.json`, and `windows-companion-https.json`. [Acceptance matrix](V43_FINAL_ACCEPTANCE_MATRIX.md)
+
+Earlier receipts are in `acceptance-evidence` in the local acceptance distribution. This follow-up's receipts are under `acceptance-evidence/final-gap-closure`.
+
+## Earlier schema 15 package run · test scope
+
+That run used the local `main` checkout based on `93a0caea888eb247b818d54471ef5af1cc2e3dee` including the integrity fixes and the occurrence-view and reconnection follow-up. The repository suite runs the `tests` collection in `pyproject.toml`. Browser acceptance explicitly enables `N_CRASH_CHROME_TEST=1`. The companion suite runs `mobile/tests` against a production-mode Vite build made from the existing lock and served from a disposable directory. Node executes the relay, spool, projection and history tests. The exact packaged executable is tested in a separate distribution with disposable data.
 
 The executable and migration receipts are in the [Windows packaged report](V43_WINDOWS_PACKAGED_ACCEPTANCE_REPORT.md) and [data integrity repair report](V43_DATA_INTEGRITY_REPAIR_REPORT.md). The copied recording contained 85,700 original round rows, 2,109,975 original raw messages, 2,110,155 parsed events, 166,745 round-event links, 15,602 legacy forecasts, and 67,807 research runs. Counts and the round-row digest were checked against the generated schema 13 rollback copy. Capture and prediction-specific sources and evidence are in the [reconnection report](V43_CAPTURE_RECONNECTION_REPORT.md) and [timing report](V43_PREDICTION_TIMING_REPORT.md).
 
-## Current run receipts
+## Earlier package run receipts
 
 - The complete repository suite had **911 passed, 37 skipped, 0 failed**, and 20 warnings in **215.25 seconds**. All 948 default-collected cases reached a terminal result. The declared skips comprised 15 tests gated on private recordings or expectations, 12 Chrome or Edge cases requiring the opt-in switch, nine cases requiring the optional PyTorch runtime, and one Qt WebEngine opt-in. The separate capture run exercised the 12 browser and relay cases. Repository JUnit receipt (`repository-corrected.junit.xml`)
 - Source Chrome, Edge, relay and occurrence regressions passed **38 tests** in **137.74 seconds** after the old-spool attachment race was corrected. Browser JUnit receipt (`chrome-final.junit.xml`)

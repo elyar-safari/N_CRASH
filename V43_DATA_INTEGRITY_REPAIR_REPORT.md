@@ -1,5 +1,9 @@
 # N_CRASH V4.3 data integrity repair
 
+## 2026-12-16 · final source attribution
+
+The schema 15 runtime reviewed in this report is committed as `eb1f678b73adede9a07fac1b353327ae7690f585`. The migration result applies to a disposable copy. The installed standalone and its original live database remain at schema 13. The exact-match occurrence view supplies current history routes while archived manifests retain their original source and identities. [Compatibility inventory](V43_LEGACY_COMPATIBILITY_MATRIX.md) · [Source and package identity](V43_SOURCE_AND_PACKAGE_IDENTITY.md)
+
 The named evidence files are in the local acceptance distribution under `acceptance-evidence`.
 
 ## Raw evidence for the repeated IDs

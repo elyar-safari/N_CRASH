@@ -1,5 +1,13 @@
 # N_CRASH V4.3 data integrity
 
+## 2026-12-16 · disposition at `eb1f678b73adede9a07fac1b353327ae7690f585`
+
+The current source implements schema **15**. The confirmed 47 and 48 repeated groups each contain separate start-only and crash-and-score rows. Zero groups contained a row with a complete lifecycle. The source now exposes known occurrences through `capture_rounds` while retaining legacy research readers and frozen archives. The live follow-up observed the existing installed schema 13 capture without modifying it. [Corrected event evidence](V43_DATA_INTEGRITY_REPAIR_REPORT.md) · [Reader mapping](V43_LEGACY_COMPATIBILITY_MATRIX.md)
+
+## Historical audit · original interpretation and source-stage results
+
+The stages below retain their original evidence and wording. The quoted interpretation is superseded by the raw-event audit.
+
 > The follow-up raw-event audit corrected the group-level interpretation below. Each repeated ID has a start-only row and a crash-and-score row in different sessions. See [V4.3 data integrity repair](V43_DATA_INTEGRITY_REPAIR_REPORT.md). This file retains the earlier audit for comparison.
 
 ## Baseline and read-only evidence

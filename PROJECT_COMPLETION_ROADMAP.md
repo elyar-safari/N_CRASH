@@ -1,5 +1,22 @@
 # N_CRASH V4 completion roadmap
 
+## 2026-12-16 · V4.3 acceptance follow-up
+
+The historical roadmap below is retained from `6272dce98fac2e9630732fcb0fdbed2f0647f13e`. Release decisions now use the verified scope at `eb1f678b73adede9a07fac1b353327ae7690f585`.
+
+| Roadmap area | Current disposition | Status |
+| --- | --- | --- |
+| A1–A3 and B1 | Canonical round identity, durable delivery, strict forecast timing and occurrence-level history were implemented in schema 15. Separate fixture verification exists for recovery, timing, export and duplicate occurrence handling. | VERIFIED |
+| A4 and protected research | Existing scientific and manifest readers retain their qualification rules and cutoffs. Sealed cohorts, archives and historical scores are unchanged. | VERIFIED |
+| Windows candidate and rollback | Separate schema 15 engineering candidate and fixture acceptance verified. Existing production executable and original schema 13 data remain in place. | VERIFIED |
+| Live capture | Actual live lifecycle verified on the installed app. The schema 15 candidate requires a controlled regular-profile capture window. | PARTIAL |
+| A5, B5 and physical device release | Windows-side private HTTPS and access check verified. Physical iPhone lifecycle requires a device and a scheduled restart window. | BLOCKED |
+| D2 and exact-recording acceptance | Schema and package documentation reconciled. Exact private-recording checks still require the matching expectation archive. | PARTIAL |
+
+See [final acceptance matrix](V43_FINAL_ACCEPTANCE_MATRIX.md) for remaining blockers. The original release gates below retain their planning context.
+
+## Historical roadmap
+
 Based on [6272dce](https://github.com/elyar-safari/N_CRASH/tree/6272dce98fac2e9630732fcb0fdbed2f0647f13e) · 16 December 2026 · Proposed work only
 
 Keep the existing seven workspaces. First establish what can be trusted after a missed event, duplicate ID, late forecast or restore. A working installation should remain available until a separately built candidate passes verification. No model promotion or automated wagering is proposed.

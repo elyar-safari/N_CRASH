@@ -1,5 +1,13 @@
 # N_CRASH V4.3 migration and compatibility
 
+## 2026-12-16 · current implementation at `eb1f678b73adede9a07fac1b353327ae7690f585`
+
+The current source schema is **15**. Schema 14 introduced canonical occurrence, scoring and durable delivery ledgers. Schema 15 adds the occurrence-backed `capture_rounds` view and the evidence index. The schema 13 recording copy was migrated to 15 and the automatic schema 13 rollback copy was reopened separately. Original row counts, timestamps, score digest, foreign keys and SQLite integrity were verified. The running standalone and its capture database remained on schema 13. Retain the newer recording independently if it contains subsequent capture data. Open the preserved rollback copy with the old executable. [Repair and migration receipts](V43_DATA_INTEGRITY_REPAIR_REPORT.md) · [Final matrix](V43_FINAL_ACCEPTANCE_MATRIX.md)
+
+## Historical implementation record · schema 14 stage
+
+The following is the original migration design and source-only verification record from the `93a0caea888eb247b818d54471ef5af1cc2e3dee` checkout with then-local integrity changes. The later schema 15 package was verified separately. [Windows package and identity](V43_SOURCE_AND_PACKAGE_IDENTITY.md)
+
 The source introduces additive SQLite schema 14. Tables, indexes and checks for occurrence evidence, predictions, scoring and relay delivery are created in one initialization transaction. The existing initializer creates a local pre-migration SQLite backup when opening an older writable database. The disposable migration test compares the original round, session, legacy forecast and research records before and after migration. It also reopens the schema 13 backup and checks database integrity and foreign keys.
 
 The production databases were accessed through read-only SQLite connections for aggregate evidence. The accepted standalone executable, rollback packages, Windows pairing credentials and stored Chrome pairing were preserved. No executable was rebuilt. The working changes are in the local checkout based on `main` at `93a0cae`.
