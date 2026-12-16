@@ -10,6 +10,7 @@ from .feed_rounds import HISTORY, LIVE, round_id
 from .istanbul import ISTANBUL
 from .research_control import check_cancelled
 from .research_data import receipt_instant, utc_text
+from .round_projection import annotate, legacy_crash_receipt
 from .round_comparison import MAX_DATE, MIN_DATE, STOP, boundary, capture, clock_us, local_time
 
 SORTS = (("Round ID", "id"), ("Date · newest", "newest"), ("Date · oldest", "date"),
@@ -36,11 +37,11 @@ HISTORY_RECEIPT = """
 # An untimed copy seen later is safe only when it repeats an outcome already inside that same scope.
 LOOKUP = f"""
 WITH candidates AS MATERIALIZED (
-    SELECT r.round_id, r.session_id, r.started, r.crashed, r.first_seen, r.multiplier, r.evidence,
+    SELECT r.*,
            receipt_instant(r.started) AS start_us, receipt_instant(r.crashed) AS stop_us,
            receipt_instant(r.first_seen) AS first_us, receipt_instant(s.started) AS session_us,
-           CASE WHEN r.evidence=:history THEN {HISTORY_RECEIPT} ELSE {RECEIPT_TIME} END AS result_us
-    FROM rounds r JOIN capture_sessions s ON s.id=r.session_id
+           CASE WHEN r.evidence=:history THEN {HISTORY_RECEIPT} ELSE {legacy_crash_receipt(RECEIPT_TIME)} END AS result_us
+    FROM capture_rounds r JOIN capture_sessions s ON s.id=r.session_id
     WHERE r.round_id IN (SELECT value FROM json_each(:ids))
       AND s.source='live' AND r.evidence IN (:live,:history)
       AND (r.multiplier IS NULL OR (typeof(r.multiplier) IN ('integer','real') AND r.multiplier>=1 AND r.multiplier<10000000))
@@ -107,6 +108,8 @@ def lookup(path, value, first=None, last=None, order="id", offset=0, limit=50, *
                 continue
             records.append({
                 "round_id": row["round_id"], "session_id": row["session_id"], "date": day,
+                "occurrence_id": row["occurrence_id"], "source_connection": row["source_connection"],
+                "observation_status": annotate(row), "start_receipt": row["start_received"],
                 "date_basis": "Start event" if start else "Stop event" if stop else "Unavailable",
                 "start": start, "stop": stop, "multiplier": row["multiplier"],
                 "start_original": row["started"], "stop_original": row["crashed"],
@@ -124,7 +127,10 @@ def lookup(path, value, first=None, last=None, order="id", offset=0, limit=50, *
         key = row["round_id"]
         if row["date"] is not None:
             dates.setdefault(key, set()).add(row["date"])
-        row["repeated_capture"] = signatures[(key, row["start"], row["stop"], row["multiplier"])] > 1
+        row["repeated_capture"] = (row["observation_status"] == "duplicate_capture"
+                                   or signatures[(key, row["start"], row["stop"], row["multiplier"])] > 1)
+        if counts[key] > 1 and row["observation_status"] == "incomplete":
+            row["observation_status"] = "ambiguous_incomplete"
 
     def ordering(row):
         instant = receipt_instant(row["start"] or row["stop"])
@@ -137,7 +143,7 @@ def lookup(path, value, first=None, last=None, order="id", offset=0, limit=50, *
             "time": (row["start"] is None, clock_us(local_time(instant, ISTANBUL)) if row["start"] else 0),
             "score": (value is None, -(value or 0)),
         }[order]
-        return primary, number, instant is None, instant or 0, row["session_id"]
+        return primary, number, instant is None, instant or 0, row["session_id"], row["occurrence_id"]
 
     records.sort(key=ordering)
     check_cancelled(cancel)

@@ -5,7 +5,7 @@ type Order = 'newest' | 'oldest';
 type CalendarRange = {day: string; start: string; end: string};
 type DailyFilters = {draft: CalendarRange; applied: CalendarRange; order: Order};
 type Cursor = [number, number];
-type Score = {id: string; completed_istanbul: string; multiplier: number;
+type Score = {id: string; occurrence_id?: string; completed_istanbul: string; multiplier: number;
   started_istanbul?: string | null; received_istanbul?: string | null; timing_approximate?: boolean};
 type ScorePage = {
   as_of_utc: string; total: number; next: Cursor | null;
@@ -187,13 +187,15 @@ function DailyTable({connection, day, applied, path, filters, setFilters, refres
         </dl>}
         {data.items.length ? <table className="score-table" aria-label="Daily Scores results">
           <thead><tr><th scope="col">Round start time</th><th scope="col">Crash multiplier</th></tr></thead>
-          <tbody>{data.items.map(row => <Fragment key={row.id}>
-            <tr><td><button className="daily-round-toggle" type="button" aria-expanded={openRound === row.id}
-              onClick={() => setOpenRound(openRound === row.id ? undefined : row.id)}>
+          <tbody>{data.items.map(row => {
+            const key = row.occurrence_id ?? row.id;
+            return <Fragment key={key}>
+            <tr><td><button className="daily-round-toggle" type="button" aria-expanded={openRound === key}
+              onClick={() => setOpenRound(openRound === key ? undefined : key)}>
               {row.started_istanbul ? <RoundTime value={row.started_istanbul} /> : 'Unavailable'}</button></td>
               <td>{row.multiplier}×</td></tr>
-            {openRound === row.id && <tr className="daily-expanded"><td colSpan={2}><RoundTimes round={row} /></td></tr>}
-          </Fragment>)}</tbody>
+            {openRound === key && <tr className="daily-expanded"><td colSpan={2}><RoundTimes round={row} /></td></tr>}
+          </Fragment>; })}</tbody>
         </table> : <p className="muted">{cursor && data.total ? 'No results remain on this page.'
           : fullDay(applied) ? 'No completed rounds on this date.' : 'No completed rounds in this time range.'}</p>}
         <p className="muted daily-sync">Rounds with unavailable start times are excluded from the selected range.</p>

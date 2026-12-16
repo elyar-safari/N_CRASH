@@ -1637,7 +1637,8 @@ def run(window, output: Path):
             wait("Desktop database integrity action passed", lambda: "foreign keys passed" in desktop.system.status.text())
             click(desktop.system, "Back up now")
             wait("Desktop backup with verified manifest available", lambda: bool(list_backups(desktop.backups)))
-            assert verify_database(desktop.capture) == 13
+            from ..storage import SCHEMA_VERSION
+            assert verify_database(desktop.capture) == SCHEMA_VERSION
             with closing(connect(desktop.capture)) as database, database:
                 database.execute("INSERT INTO application_errors(observed,detail) VALUES (?,?)",
                                  (utc(), "test-only confidential error"))

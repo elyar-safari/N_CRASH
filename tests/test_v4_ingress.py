@@ -88,7 +88,7 @@ def test_ingress_receipts_normalize_and_preserve_attempt_order_through_reopen(tm
     with closing(storage.connect(path)) as db, db:
         assert storage.save_message(db, 1, "source-test-key", 1, HISTORICAL, "incoming", "{}", arrival_ns=100) is None
         assert storage.save_message(db, 1, "source-test-key", 4, HISTORICAL, "incoming", b"opaque-secret", arrival_ns=101) == 5
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 15
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
         assert db.execute("PRAGMA foreign_key_check").fetchone() is None
 

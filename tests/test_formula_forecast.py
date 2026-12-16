@@ -241,7 +241,9 @@ def test_clock_forecast_widens_only_for_eligible_earlier_dates():
     assert result == {"value": 3., "n": 8, "calculation_status": "successful"}
     assert context == {"time": "18:33:12", "radius_seconds": 60, "dates": 2}
     assert set(matches) == set(earlier)
-    result, context, matches = estimate(now + 3_000_000)
+    result, _, matches = estimate(now + 3_000_000)
+    assert set(matches) == set(earlier)
+    result, context, matches = estimate(now + 3_000_001)
     assert result == {"value": 100., "n": 10, "calculation_status": "successful"}
     assert context == {"time": "18:33:15", "radius_seconds": 30, "dates": 2}
 
@@ -351,7 +353,8 @@ def test_time_forecast_freezes_and_shows_same_round_error(feed, monkeypatch):
     assert not table.isColumnHidden(3) and not table.isColumnHidden(5)
     assert view.clock_match_summary.text().endswith("· Istanbul same-minute density mode")
     historic = {table.item(i, 2).text(): i for i in range(table.rowCount())}
-    assert [table.item(historic[earlier[0].identifier], i).text() for i in (3, 4, 5)] == ["2.4×", "2.5×", "0.1×"]
+    # The historical estimates have only an ID and cannot be scored against these records.
+    assert [table.item(historic[earlier[0].identifier], i).text() for i in (3, 4, 5)] == ["—", "2.5×", "—"]
     assert table.item(historic[earlier[1].identifier], 3).text() == "—"
     emit(event("OnStart", 419))
     running = snapshot(study)

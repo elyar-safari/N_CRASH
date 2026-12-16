@@ -5,7 +5,7 @@ import pytest
 
 from n_crash.analysis import completed, experiment, import_rounds, summarize, walk_forward
 from n_crash.exporting import export
-from n_crash.storage import backup, connect, initialize, parse, save_message, utc
+from n_crash.storage import SCHEMA_VERSION, backup, connect, initialize, parse, save_message, utc
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def test_signalr_separation_and_redaction():
 def test_schema_duplicate_and_backup(database, tmp_path):
     initialize(database)
     with closing(connect(database)) as db, db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         now = utc()
         db.execute("INSERT INTO capture_sessions VALUES (1,'synthetic',?,NULL,'observing')", (now,))
@@ -103,7 +103,7 @@ def test_migrate_version_one_without_losing_capture(tmp_path):
         db.execute("INSERT INTO capture_sessions VALUES (1,'recorded',?,NULL,'existing')", (utc(),))
     initialize(path)
     with closing(connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("SELECT status FROM capture_sessions").fetchone()[0] == "existing"
         assert db.execute("SELECT count(*) FROM resource_observations").fetchone()[0] == 0
 

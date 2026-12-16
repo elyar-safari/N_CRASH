@@ -84,10 +84,11 @@ def test_existing_chrome_tab_sends_scoped_capture(tmp_path, monkeypatch, visual)
 
         batch = TabCapture.batch
 
-        def interrupt(capture, events):
+        def interrupt(capture, events, **kwargs):
+            items = [item["event"] for item in events["events"]] if isinstance(events, dict) else events
             identifiers = {
                 message.get("l")
-                for event in events for message in event.get("summary", ())
+                for event in items for message in event.get("summary", ())
             }
             if 42 in identifiers and not retried.is_set():
                 retried.set()
@@ -96,7 +97,7 @@ def test_existing_chrome_tab_sends_scoped_capture(tmp_path, monkeypatch, visual)
                 expired.set()
                 capture.finish()
                 return 409
-            return batch(capture, events)
+            return batch(capture, events, **kwargs)
 
         monkeypatch.setattr(TabCapture, "batch", interrupt)
 
@@ -235,7 +236,8 @@ def test_existing_chrome_tab_sends_scoped_capture(tmp_path, monkeypatch, visual)
 
                 popup = TargetSession(control, wait_for(control, popup_target))
                 wait_for(control, lambda: popup.evaluate(
-                    "document.readyState === 'complete' && document.querySelector('#stop').hidden"
+                    "document.readyState === 'complete' && document.querySelector('#stop').hidden && "
+                    "!document.querySelector('#start').disabled"
                 ))
                 if desktop_controls:
                     page.evaluate("window.fixtureDocument = 'original';")
@@ -256,8 +258,8 @@ def test_existing_chrome_tab_sends_scoped_capture(tmp_path, monkeypatch, visual)
                     assert page.evaluate("window.fixtureDocument") == "original"
                 else:
                     wait_for(control, lambda: popup.evaluate(
-                        "document.querySelector('#status').textContent.startsWith('Connected.')"
-                    ))
+                        "/^(Connected|Waiting for feed)/.test(document.querySelector('#status').textContent)"
+                    ), timeout=15)
                     assert popup.evaluate("document.querySelector('#history-status').textContent.startsWith('Waiting for game feed')")
                     assert not popup.evaluate("document.querySelector('#rounds details').open")
                 page.send("Network.enable")
@@ -325,7 +327,7 @@ def test_existing_chrome_tab_sends_scoped_capture(tmp_path, monkeypatch, visual)
                     assert retried.is_set()
                     send_after_expiry.set()
                     second = wait_for(control, lambda: stored(43), timeout=12)
-                    assert expired.is_set() and first[0] != second[0]
+                    assert expired.is_set() and first[0] == second[0]
                     assert page.evaluate("document.hidden")
                     page.send("Page.navigate", {"url": "about:blank"})
                     wait_for(control, lambda: any("disconnected" in line for line in status))
@@ -360,7 +362,7 @@ def test_existing_chrome_tab_sends_scoped_capture(tmp_path, monkeypatch, visual)
                     wait_for(control, lambda: popup.evaluate(
                         "document.querySelector('#history-status')?.textContent.startsWith('The game connection closed') ?? false"
                     ))
-                    assert popup.evaluate("document.querySelector('#status').textContent.startsWith('Connected.')")
+                    assert popup.evaluate("document.querySelector('#status').textContent.includes('unresolved delivery gaps')")
                 if visual is False or visual == "already-open":
                     expected = [("feed-42", 1.52)]
                     if visual is False:
@@ -558,7 +560,8 @@ def test_paired_chrome_recovers_after_relay_and_browser_restarts(tmp_path, monke
             page = open_fixture(control)
             pair_popup = popup(control, extension)
             wait_for(control, lambda: pair_popup.evaluate(
-                "document.readyState === 'complete' && !document.querySelector('#pairing')?.hidden"))
+                "document.readyState === 'complete' && !document.querySelector('#pairing')?.hidden && "
+                "!document.querySelector('#start').disabled"))
             pair_popup.evaluate(f"document.querySelector('#code').value={json.dumps(invitation)};"
                                 "document.querySelector('#start').click()")
             wait_relay(lambda: controls.connection_status()[0] == "connected")
@@ -573,7 +576,7 @@ def test_paired_chrome_recovers_after_relay_and_browser_restarts(tmp_path, monke
             time.sleep(1.5)
             assert not has_round(42)
             controls, invitations = worker.enter_context(relay(database, store))
-            wait_for(control, lambda: controls.connection_status()[0] == "connected", timeout=15)
+            wait_for(control, lambda: controls.connection_status()[0] == "incomplete", timeout=15)
             assert invitations.empty()
             wait_for(control, lambda: has_round(42))
 
@@ -621,7 +624,7 @@ def test_paired_chrome_recovers_after_relay_and_browser_restarts(tmp_path, monke
             def current_session():
                 with closing(connect(database)) as db:
                     return db.execute("SELECT max(id) FROM capture_sessions").fetchone()[0]
-            wait_for(control, lambda: current_session() >= 3 and controls.connection_status()[0] == "connected",
+            wait_for(control, lambda: current_session() >= 2 and controls.connection_status()[0] == "incomplete",
                      timeout=15)
             page.evaluate("void window.sendRound(43)")
             wait_for(control, lambda: has_round(43))
@@ -633,7 +636,7 @@ def test_paired_chrome_recovers_after_relay_and_browser_restarts(tmp_path, monke
 
             wait_for(control, reported_missing_tab)
             alternative = open_fixture(control, fresh=True)
-            wait_for(control, lambda: controls.connection_status()[0] == "connected", timeout=15)
+            wait_for(control, lambda: controls.connection_status()[0] == "incomplete", timeout=15)
             alternative.evaluate("void window.sendRound(46)")
             wait_for(control, lambda: has_round(46))
             alternative.send("Page.reload")
@@ -643,17 +646,17 @@ def test_paired_chrome_recovers_after_relay_and_browser_restarts(tmp_path, monke
             alternative.send("Page.navigate", {"url": "about:blank"})
             wait_for(control, reported_missing_tab)
             page.send("Page.navigate", {"url": TARGET})
-            wait_for(control, lambda: controls.connection_status()[0] == "connected", timeout=15)
+            wait_for(control, lambda: controls.connection_status()[0] == "incomplete", timeout=15)
             page.evaluate("void window.sendRound(44)")
             wait_for(control, lambda: has_round(44))
         finally:
             context.close()
 
-        wait_relay(lambda: controls.connection_status()[0] != "connected")
+        wait_relay(lambda: controls.ui_snapshot()[1].attachment == "detached")
         context, control, extension = launch(p)
         try:
             page = open_fixture(control)
-            wait_for(control, lambda: controls.connection_status()[0] == "connected", timeout=15)
+            wait_for(control, lambda: controls.connection_status()[0] == "incomplete", timeout=15)
             page.evaluate("void window.sendRound(45)")
             wait_for(control, lambda: has_round(45))
         finally:

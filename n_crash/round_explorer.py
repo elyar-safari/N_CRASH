@@ -12,6 +12,7 @@ from .research_control import check_cancelled
 from .research_data import microseconds, receipt_instant, utc_text
 from .round_comparison import STOP, capture, clock_us, local_time
 from .round_id_history import display, identifiers
+from .round_projection import annotate, legacy_crash_receipt
 
 PAGE = 50
 SORTS = ("id", "date", "start", "stop", "duration", "score")
@@ -106,8 +107,8 @@ def history(path, *, start="", end="", quick="", identifier="", partial=False, m
                   "page": page * limit, "limit": limit+1}
         filter_id = ("AND instr(r.round_id,:id)>0" if partial else "AND r.round_id=:id") if identifier else ""
         duplicate = """
-            EXISTS (SELECT 1 FROM rounds other JOIN capture_sessions c ON c.id=other.session_id
-                WHERE other.round_id=r.round_id AND other.session_id<>r.session_id AND c.source='live'
+            EXISTS (SELECT 1 FROM capture_rounds other JOIN capture_sessions c ON c.id=other.session_id
+                WHERE other.round_id=r.round_id AND other.occurrence_id<>r.occurrence_id AND c.source='live'
                   AND receipt_instant(other.first_seen)<:as_of
                   AND ((receipt_instant(c.started)<:stop AND receipt_instant(other.first_seen)<:stop)
                        OR (receipt_instant(c.started)>:frontier
@@ -119,13 +120,13 @@ def history(path, *, start="", end="", quick="", identifier="", partial=False, m
         # Indexed lexical window bounds are conservative. The stored game clock decides exact inclusion.
         query = f"""
             WITH candidates AS MATERIALIZED (
-                SELECT r.round_id, r.session_id, r.started, r.crashed, r.multiplier, r.evidence, r.first_seen,
+                SELECT r.*,
                        receipt_instant(r.started) AS started_us, receipt_instant(r.crashed) AS crashed_us,
                        receipt_instant(s.started) AS session_us,
-                       {START_RECEIPT} AS start_receipt,
-                       {RECEIPT_TIME} AS result_receipt,
-                       {STOP_LINK} AS has_stop
-                FROM rounds r JOIN capture_sessions s ON s.id=r.session_id
+                       CASE WHEN r.canonical=1 THEN receipt_instant(r.start_received) ELSE {START_RECEIPT} END AS start_receipt,
+                       {legacy_crash_receipt(RECEIPT_TIME)} AS result_receipt,
+                       CASE WHEN r.canonical=1 THEN r.crash_received IS NOT NULL ELSE {STOP_LINK} END AS has_stop
+                FROM capture_rounds r JOIN capture_sessions s ON s.id=r.session_id
                 WHERE s.source='live' AND r.evidence IN (:live,:history)
                   AND r.started>=:lower_bound AND r.started<:upper_bound
                   AND receipt_instant(r.started)>=:lo AND receipt_instant(r.started)<:hi
@@ -148,7 +149,7 @@ def history(path, *, start="", end="", quick="", identifier="", partial=False, m
         rows = snap.db.execute(query + f"""
             SELECT r.*, {duplicate} AS repeated_id FROM permitted r
             ORDER BY {SORT_SQL[order]} {direction} NULLS LAST,
-                     started_us {direction}, round_id, session_id LIMIT :limit OFFSET :page
+                     started_us {direction}, round_id, session_id, occurrence_id LIMIT :limit OFFSET :page
             """, params).fetchall()
         snapshot = utc_text(snap.as_of)
         protected = min(hi, snap.as_of) > STOP and (snap.frontier is None or lo <= snap.frontier)
@@ -168,7 +169,8 @@ def history(path, *, start="", end="", quick="", identifier="", partial=False, m
     results = [{"round_id": row["round_id"], "date": row["report_date"], "start": display(row["started"]),
                 "stop": display(row["crashed"]) if row["stop_us"] is not None else None,
                 "duration_us": row["stop_us"] - row["started_us"] if row["stop_us"] is not None else None,
-                "repeated_id": bool(row["repeated_id"]),
+                "repeated_id": bool(row["repeated_id"]), "occurrence_id": row["occurrence_id"],
+                "observation_status": annotate(row), "source_connection": row["source_connection"],
                 "multiplier": row["multiplier"], "session_id": row["session_id"], "evidence": row["evidence"],
                 "start_original": row["started"], "stop_original": row["crashed"] if row["stop_us"] is not None else None,
                 "start_receipt": utc_text(row["start_receipt"]),

@@ -19,6 +19,10 @@ def test_schema_eleven_detects_integrity_and_refuses_replace(tmp_path):
     path = tmp_path / "historical.sqlite3"
     initialize(path)
     with closing(connect(path)) as db, db:
+        db.execute("DROP VIEW capture_rounds")
+        for table in ("relay_delivery_anomalies", "relay_deliveries", "relay_streams", "prediction_scores",
+                      "predictions", "round_occurrence_evidence", "round_occurrences"):
+            db.execute(f"DROP TABLE {table}")
         db.execute("DROP TABLE candidate_features")
         db.execute("DROP TABLE feature_materializations")
         db.execute(next(sql for sql in SCHEMA.split(";") if "CREATE TABLE candidate_features(" in sql))
@@ -31,7 +35,7 @@ def test_schema_eleven_detects_integrity_and_refuses_replace(tmp_path):
         db.execute("INSERT INTO research_runs VALUES ('id','now','hash','cutoff','old','{}','original','digest')")
     initialize(path)
     assert inspect_database(path) == {
-        "ok": True, "integrity": ["ok"], "foreign_key_violations": [], "schema_version": 13, "journal_mode": "wal",
+        "ok": True, "integrity": ["ok"], "foreign_key_violations": [], "schema_version": SCHEMA_VERSION, "journal_mode": "wal",
     }
     copies = list((tmp_path / "backups").glob(f"*-before-v{SCHEMA_VERSION}-*.sqlite3"))
     assert len(copies) == 1 and inspect_database(copies[0])["schema_version"] == 10

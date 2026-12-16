@@ -4,7 +4,7 @@ import {type ReferenceRound} from './round-comparison';
 
 type RecordRow = {
   round_id: string | null; date: string; start: string; stop: string | null; duration_us: number | null;
-  multiplier: number | null; session_id: number; evidence: string; start_original: string;
+  multiplier: number | null; session_id: number; occurrence_id?: string; observation_status?: string; evidence: string; start_original: string;
   stop_original: string | null; start_receipt: string; result_receipt: string | null; first_seen_original: string;
 };
 type Result = {rows: RecordRow[]; as_of: string; first: string; last: string; page: number; next: number | null};
@@ -155,7 +155,7 @@ export function RoundExplorer({connection, openReference}: {connection: Connecti
         <thead><tr><th scope="col">Round ID</th><th scope="col">Date</th><th scope="col">Start time</th>
           <th scope="col">Stop time</th><th scope="col">Duration</th><th scope="col">Final score</th></tr></thead>
         <tbody>{result.rows.map(row => {
-          const key = row.round_id + '/' + row.session_id + '/' + row.start;
+          const key = row.occurrence_id ?? row.round_id + '/' + row.session_id + '/' + row.start;
           return <Fragment key={key}>
             <tr className="score-row">
               <td><small>Round ID</small><button type="button" className="score-record-button"

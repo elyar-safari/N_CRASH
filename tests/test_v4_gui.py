@@ -371,12 +371,12 @@ def test_delayed_chrome_disconnect_cannot_replace_verified_capture(monkeypatch, 
         window.capture_worker = SimpleNamespace(controls=controls, active=True, running=False, stop=Event())
         window.update_chrome_controls()
         app.processEvents()
-        assert window.capture_state.text() == "Connected"
+        assert window.capture_state.text() == "Waiting for feed"
 
         window.show_capture_status("Chrome tab disconnected. The saved pairing remains available.")
         window.update_chrome_controls()
 
-        assert window.capture_state.text() == "Connected"
+        assert window.capture_state.text() == "Waiting for feed"
         assert "disconnected" not in window.status.text().lower()
         assert "Pairing: Authenticated" in window.chrome_status.text()
         assert "Extension: Connected" in window.chrome_status.text()
@@ -384,10 +384,10 @@ def test_delayed_chrome_disconnect_cannot_replace_verified_capture(monkeypatch, 
 
         window.capture_generation = 2
         window.show_current_capture_status(1, "Capture stopped")
-        assert window.capture_state.text() == "Connected"
+        assert window.capture_state.text() == "Waiting for feed"
         window.capture_badge("Awaiting tab", "waiting")
         window.update_chrome_controls()
-        assert window.capture_state.text() == "Connected"
+        assert window.capture_state.text() == "Waiting for feed"
 
         controls.connection("waiting_tab", "Chrome found no eligible Crash tab.",
                             tab="missing", attachment="detached")

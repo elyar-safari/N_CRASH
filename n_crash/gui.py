@@ -695,8 +695,10 @@ class Window(Qt.QMainWindow):
         _, [activity] = self.query(
             """SELECT (SELECT count(*) FROM raw_messages),
                (SELECT count(*) FROM connections),
-               (SELECT count(DISTINCT round_id) FROM rounds JOIN capture_sessions ON id=session_id
-                WHERE source='live' AND multiplier IS NOT NULL),
+               (SELECT count(*) FROM (SELECT r.round_id,r.started,r.crashed,r.multiplier
+                FROM capture_rounds r JOIN capture_sessions ON capture_sessions.id=r.session_id
+                WHERE source='live' AND multiplier IS NOT NULL AND r.quarantined=0 AND r.duplicate_of IS NULL
+                GROUP BY r.round_id,r.started,r.crashed,r.multiplier)),
                (SELECT count(*) FROM application_errors),
                (SELECT count(*) FROM raw_messages WHERE observed>=
                 strftime('%Y-%m-%dT%H:%M:%f','now','-10 seconds') || '000+00:00')"""
@@ -704,11 +706,11 @@ class Window(Qt.QMainWindow):
         _, recent = self.query(
             """WITH latest AS (
                 SELECT round_id, multiplier, coalesce(crashed,first_seen) AS observed,
-                       rounds.rowid AS position,
-                       row_number() OVER (PARTITION BY round_id
-                           ORDER BY crashed IS NOT NULL DESC, rounds.rowid DESC) AS preference
-                FROM rounds JOIN capture_sessions ON id=session_id
-                WHERE source='live' AND multiplier IS NOT NULL
+                       r.rowid AS position,
+                       row_number() OVER (PARTITION BY r.round_id,r.started,r.crashed,r.multiplier
+                           ORDER BY r.canonical DESC,r.rowid DESC) AS preference
+                FROM capture_rounds r JOIN capture_sessions ON capture_sessions.id=r.session_id
+                WHERE source='live' AND multiplier IS NOT NULL AND r.quarantined=0 AND r.duplicate_of IS NULL
             )
             SELECT round_id,multiplier FROM latest WHERE preference=1
             ORDER BY observed DESC, position DESC LIMIT 32"""
@@ -821,6 +823,8 @@ class Window(Qt.QMainWindow):
             self.capture_badge("Reconnecting", "waiting")
             if self.reliability:
                 self.reliability.connection("reconnecting")
+        elif text == "Capture data gaps unresolved.":
+            self.capture_badge("Capture gaps unresolved", "waiting")
         elif text.startswith(OBSERVATION_PAGE_UNAVAILABLE):
             self.capture_badge("Provider page unavailable", "waiting")
         elif not self.chrome_controls and text.startswith(("Connected to", "Chrome connected", "Google Chrome connected",
@@ -1010,7 +1014,10 @@ class Window(Qt.QMainWindow):
         if selected := self.selection():
             session, lower, upper = selected
             self.schedule(lambda: self.query(
-                """SELECT round_id, first_seen AS observed, started, crashed, multiplier, evidence FROM rounds
+                """SELECT round_id, first_seen AS observed, started, crashed, multiplier, evidence, occurrence_id,
+                          CASE WHEN quarantined=1 THEN 'Quarantined' WHEN duplicate_of IS NOT NULL THEN 'Duplicate capture'
+                               WHEN started IS NULL OR crashed IS NULL THEN 'Incomplete timing' ELSE 'Captured' END AS status
+                FROM capture_rounds
                 WHERE session_id=? AND multiplier IS NOT NULL AND (?='' OR COALESCE(started,first_seen)>=?)
                 AND (?='' OR COALESCE(started,first_seen)<?)
                 ORDER BY COALESCE(started,first_seen) DESC,rowid DESC LIMIT 500""", (session, lower, lower, upper, upper)),
@@ -1022,7 +1029,7 @@ class Window(Qt.QMainWindow):
             threshold = self.threshold.value()
             def work():
                 with closing(connect(DATABASE)) as db:
-                    return summarize(completed(db, *selected), threshold)
+                    return summarize(completed(db, *selected, occurrence_history=True), threshold)
             self.schedule(work, self.show_statistics)
 
     def show_statistics(self, result):
@@ -1288,13 +1295,14 @@ class Window(Qt.QMainWindow):
             for entry in records:
                 saved = entry["record"]
                 point = saved["estimated_multiplier"] if entry["kind"] != "unavailable" else None
-                actual, created, started = saved["actual"], saved["created"], saved["started"]
-                error = f"{point-actual:+.2f}×" if point is not None and actual is not None else None
+                actual, created = saved["actual"], saved["created"]
+                timing = entry["provenance"].get("scoring_status", "Archived · occurrence unverified")
+                error = (f"{point-actual:+.2f}×"
+                         if timing == "Scored · pre-start" and point is not None and actual is not None else None)
                 try:
                     calculated = istanbul(created).isoformat(timespec="seconds")
-                    timing = ("Before start" if microseconds(created) < microseconds(started) else "Late") if started else "Start unavailable"
                 except (ValueError, TypeError, AttributeError):
-                    calculated, timing = "Unavailable", "Timestamp unavailable"
+                    calculated = "Unavailable"
                 labels = {"legacy-baseline": "Statistical baseline", "legacy-estimate": "Historical estimate",
                           "unavailable": "Unavailable"}
                 rows.append((saved["round_id"].removeprefix("feed-"), f"{point:.2f}×" if point is not None else "Unavailable",
@@ -1632,18 +1640,20 @@ class Window(Qt.QMainWindow):
         titles = {"starting": "Starting", "connected": "Connected", "reconnecting": "Reconnecting",
                   "waiting_tab": "Waiting for browser tab", "unavailable": "Extension unavailable",
                   "expired": "Authentication expired", "revoked": "Pairing revoked", "failed": "Connection failed",
-                  "paused": "Capture paused"}
-        title = titles[link.state]
-        style = ("live" if link.state == "connected" else
+                  "paused": "Capture paused", "incomplete": "Capture gaps unresolved"}
+        mode, game, action, feedback = state
+        waiting_feed = link.state == "connected" and game in ("waiting", "quiet", "reconnecting")
+        title = ("Waiting for feed" if waiting_feed else
+                 "Pairing required" if link.state == "unavailable" and link.pairing == "unpaired" else titles[link.state])
+        style = ("live" if link.state == "connected" and not waiting_feed else
                  "error" if link.state in ("failed", "expired", "revoked") else "waiting")
         if self.capture_state.text() != title or self.capture_state.property("state") != style:
             self.capture_badge(title, style)
         if (state, link) == previous:
             return
         self.chrome_control_state = state, link
-        mode, game, action, feedback = state
         for button in self.chrome_window_buttons.values():
-            button.setEnabled(mode == "connected" and link.state == "connected" and action is None)
+            button.setEnabled(mode == "connected" and link.state in ("connected", "incomplete") and action is None)
         self.new_pairing_code.setVisible(link.pairing != "active")
         self.revoke_pairing.setVisible(link.pairing in ("active", "expired"))
         pairing = {"unpaired": "Not paired", "active": "Authenticated" if link.extension == "online" else "Saved and valid",
@@ -1655,7 +1665,7 @@ class Window(Qt.QMainWindow):
                "paused": "Capture paused"}
         text = (f"Pairing: {pairing[link.pairing]} · Extension: {extension[link.extension]} · Browser tab: {tab[link.tab]}"
                 f"\nCapture: {title} · {link.detail}")
-        if link.state == "connected":
+        if link.state in ("connected", "incomplete"):
             game_detail = {"waiting": "Waiting for game data", "receiving": "Game feed active",
                            "reconnecting": "Game feed reopening", "quiet": "Game feed quiet"}
             text += f" · {game_detail[game]}"
@@ -1887,10 +1897,14 @@ def main():
         sys.exit(0 if value == 152 else 1)
     audit_output = None
     if any(flag in sys.argv for flag in ("--audit-studio-v4", "--audit-auto-discovery", "--audit-final-integration",
-                                         "--audit-remaining-math", "--audit-regime-research")):
+                                         "--audit-remaining-math", "--audit-regime-research", "--audit-v43-capture")):
         import os
 
-        if "--audit-regime-research" in sys.argv:
+        if "--audit-v43-capture" in sys.argv:
+            from .studio.v43_acceptance import run, seed
+
+            index = sys.argv.index("--audit-v43-capture") + 1
+        elif "--audit-regime-research" in sys.argv:
             from .studio.v4_regime_acceptance import run, seed
 
             index = sys.argv.index("--audit-regime-research") + 1

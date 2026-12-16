@@ -108,6 +108,10 @@ class ModelBank:
                     else:
                         raw, points, _ = point_outputs(fit, matrix, past, index, medians)
                         result.update(value=float(points[0]), raw=float(raw[0]), calculation_status="successful")
+                        if raw[0] != points[0]:
+                            result["reason"] = "The formula's output guard adjusted the raw estimate."
+                        elif result.get("output_kind") == "fitted_constant":
+                            result["reason"] = "The fitted expression returns a constant for all supported inputs."
                 except Exception as exc:
                     failure = calculation_failure(exc)
                     result.update(calculation_status=failure.code, reason=failure.detail)
@@ -156,6 +160,7 @@ def train_models(path, history, cutoff, cancel, previous_symbols=()):
     from .formula_lab import Configuration, Control, digest, imputation, impute, tuple_tree
     from .formula_library import LIBRARY, fit_method, fitted_expression
     from .formula_provenance import verify_inputs
+    from .formula_registry import definitions
     from .round_context import (METHODS as CONTEXT_METHODS, MIN_CONTEXT_ROUNDS, fit_context_method, stage_fingerprint,
                                 stage_targets, staged_rounds)
     from .sequence_models import enable_optional_runtime
@@ -164,7 +169,7 @@ def train_models(path, history, cutoff, cancel, previous_symbols=()):
     control = Control(120, cancel=cancel)
     if len(history) < MIN_TRAINING:
         raise InsufficientData("The model bank needs more completed rounds.")
-    if any(row.available >= cutoff for row in history):
+    if any(not row.start <= row.crash <= row.available < cutoff for row in history):
         raise InvalidProvenance("The model bank needs eligible completed rounds strictly before its training cutoff.")
     sources = saved_plans(path, cutoff)
     options = sources[0]["configuration"].get("options", {}) if sources else {}
@@ -174,6 +179,7 @@ def train_models(path, history, cutoff, cancel, previous_symbols=()):
     config = Configuration(**{name: settings[name] for name in ("threshold", "window_minutes", "recent_days", "seed")},
                            adaptive=True, engine="Native", candidates=64, finalists=5, workers=1)
     training = history[-FIT_ROUNDS:]
+    registry = definitions()
     samples = staged_rounds(path, training)
     settings["announcement_training"] = {"rounds": len(samples), "sha256": stage_fingerprint(samples)}
     with threadpool_limits(limits=1):
@@ -208,7 +214,9 @@ def train_models(path, history, cutoff, cancel, previous_symbols=()):
         requests += [(f"symbol:{digest(tree)[:16]}", name, None, tree) for tree, name in trees.items()]
         for key, name, method, tree in requests:
             control.check()
-            cell = {"name": name, "n": len(training), "value": None}
+            definition = registry.get(key)
+            cell = {"name": name, "n": len(training), "value": None,
+                    "formula_version": definition.version if definition else "symbolic-1" if tree else BANK_VERSION}
             if method and method.kind in ("distribution", "likelihood"):
                 cell["output_kind"] = "fitted_constant"
             if method and method.kind == "arima":
@@ -332,7 +340,7 @@ class LiveModels:
     @staticmethod
     def context(rows, order, cutoff):
         return tuple(rows[key] for _, key in order[-CONTEXT_ROUNDS:]
-                     if rows[key].start < cutoff and rows[key].available < cutoff)
+                     if rows[key].start <= rows[key].crash <= rows[key].available < cutoff)
 
     def estimate(self, rows, order, cutoff, session, announcement=None):
         if self.bank is None or self.bank.cutoff >= cutoff:

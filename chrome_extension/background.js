@@ -4,7 +4,7 @@ import {endpointOrigin, gameUrl, summarize} from "./telemetry.mjs";
 
 import {accepted, enrollment, pairingKey, randomId, Relay, retryDelay, savedPairing} from "./relay.mjs";
 
-const LIMIT = 512;
+import {acknowledge, DELIVERY_KEY, enqueueDelivery, nextDelivery, snapshotDelivery, validDelivery} from "./delivery.mjs";
 const FRAME_LIMIT = 128;
 const SOCKET_LIMIT = 1024;
 const ALARM = "restore-paired-capture";
@@ -28,6 +28,27 @@ let starting = false;
 let scopeAbort = new AbortController();
 let connection = "unavailable";
 const idles = randomId();
+let savedDelivery = null;
+let writing = Promise.resolve();
+
+function persistDelivery(state) {
+  savedDelivery = snapshotDelivery(state);
+  if (state.writePending) return state.writePending;
+  const pending = writing.catch(() => {}).then(() => {
+    state.writePending = null;
+    return chrome.storage.local.set({[DELIVERY_KEY]: savedDelivery});
+  });
+  state.writePending = writing = pending;
+  void pending.catch(() => {});
+  return pending;
+}
+
+async function clearDelivery(stream) {
+  if (savedDelivery?.stream !== stream) return;
+  await writing;
+  await chrome.storage.local.remove(DELIVERY_KEY);
+  savedDelivery = null;
+}
 
 
 function gameStatus(state) {
@@ -46,6 +67,8 @@ async function relayRequest(state, path, body, ending = false) {
   if (path === "/events" && accepted(status) && /^[a-f0-9]{32}$/.test(id)) {
     void handleDesktopCommand(state, id, command);
   }
+  if (path === "/start" && accepted(status)) state.versioned = command === "delivery-v2";
+  if (path === "/events" && accepted(status) && !id) state.deliveryGaps = command === "delivery-incomplete";
   return status;
 }
 
@@ -56,12 +79,15 @@ async function request(state, path, body) {
   return accepted(await relayRequest(state, path, body));
 }
 
-function enqueue(state, event, {frame, socket} = {}) {
-  if (state.queue.length >= LIMIT) {
-    state.overflow = true;
-  } else {
-    state.queue.push({event, frame, socket});
-  }
+function enqueue(state, event) {
+  enqueueDelivery(state, event);
+  if (state.versioned) void persistDelivery(state);
+}
+
+function markOverflow(state) {
+  state.generated += 1;
+  state.overflow = true;
+  if (state.versioned) void persistDelivery(state);
 }
 
 function countDeliveredRounds(state, events) {
@@ -80,59 +106,83 @@ function countDeliveredRounds(state, events) {
   }
 }
 
-function announcements(state) {
-  const frames = new Map();
-  const sockets = new Map();
-  function addFrame(frame) {
-    if (!frame || frames.has(frame.event.frame)) return;
-    addFrame(frame.parent);
-    frames.set(frame.event.frame, frame.event);
-  }
-  function addSocket(socket) {
-    if (!socket) return;
-    addFrame(socket.frame);
-    sockets.set(socket.open.connection, socket.open);
-  }
-  for (const frame of state.frames.values()) addFrame(frame);
-  for (const socket of state.sockets.values()) addSocket(socket);
-  for (const {frame, socket} of state.queue) {
-    addFrame(frame);
-    addSocket(socket);
-  }
-  return [...frames.values(), ...sockets.values()];
-}
-
 async function deliver(state) {
   if (state.reopening) {
     const opened = await relayRequest(state, "/start", {
-      url: state.url, interrupted: true, attempt: Math.min(state.attempt + 1, 10000)
+      url: state.url, interrupted: true, deliveryVersion: 2, attempt: Math.min(state.attempt + 1, 10000)
     });
     if (!accepted(opened)) return opened;
     state.relayOwned = true;
     state.reopening = false;
-    state.announcements = announcements(state);
+    // For older executables, replay topology after the old desktop loses its session.
+    if (!state.versioned) {
+      const topology = [...state.frames.values()].map(frame => frame.event)
+        .concat([...state.sockets.values()].map(socket => socket.open));
+      state.legacyAnnouncements = topology;
+    }
   }
   if (state.stopping) return 204;
-  const replaying = state.announcements.length > 0;
-  const entries = (replaying ? state.announcements : state.queue).slice(0, 100);
-  const events = replaying ? entries.slice() : entries.map(entry => entry.event);
-  const overflow = !replaying && state.overflow;
-  if (overflow) {
-    events.push({kind: "overflow"});
-    state.overflow = false;
-  }
-  const status = await relayRequest(state, "/events", events);
-  if (accepted(status)) {
-    (replaying ? state.announcements : state.queue).splice(0, entries.length);
-    countDeliveredRounds(state, events);
-  } else {
-    if (overflow) state.overflow = true;
-    if (status === 409) {
+  if (state.versioned) {
+    const batch = nextDelivery(state);
+    await persistDelivery(state);
+    const status = await relayRequest(state, "/events", batch.body);
+    if (accepted(status)) {
+      acknowledge(state, batch);
+      await persistDelivery(state);
+      countDeliveredRounds(state, batch.body.events.map(item => item.event));
+    } else if (status === 409) {
       state.reopening = true;
       state.relayOwned = false;
     }
+    return status;
+  }
+  const replaying = state.legacyAnnouncements.length > 0;
+  const batch = nextDelivery(state);
+  const events = replaying ? state.legacyAnnouncements.slice(0, 100) : batch.body.events.map(item => item.event);
+  if (state.overflow && !replaying) events.push({kind: "overflow"});
+  const reportedThrough = state.generated;
+  const status = await relayRequest(state, "/events", events);
+  if (accepted(status)) {
+    if (replaying) state.legacyAnnouncements.splice(0, events.length);
+    else {
+      acknowledge(state, batch);
+      if (reportedThrough === state.generated) state.overflow = false;
+    }
+    countDeliveredRounds(state, events);
+  } else if (status === 409) {
+    state.reopening = true;
+    state.relayOwned = false;
   }
   return status;
+}
+
+async function recoverDelivery(current, signal) {
+  if (!savedDelivery) return 204;
+  if (savedDelivery.client !== current.record.client || !gameUrl(savedDelivery.url)) {
+    // Retain the spool on disk for its original paired relay. Do not send it under another identity.
+    return 409;
+  }
+  const state = {...savedDelivery, relay: current};
+  const opened = await current.post("/start",
+    {url: state.url, interrupted: true, deliveryVersion: 2, recoveryOnly: true},
+                                   state.stream, {signal});
+  if (!accepted(opened.status)) return opened.status;
+  if (opened.command !== "delivery-v2") {
+    await current.post("/stop", {interrupted: true}, state.stream, {signal});
+    return 409;
+  }
+  do {
+    const batch = nextDelivery(state);
+    const result = await current.post("/events", batch.body, state.stream, {signal});
+    if (!accepted(result.status)) return result.status;
+    acknowledge(state, batch);
+    await persistDelivery(state);
+  } while (state.queue.length);
+  const confirmed = await current.post("/events", nextDelivery(state).body, state.stream, {signal});
+  if (!accepted(confirmed.status)) return confirmed.status;
+  const stopped = await current.post("/stop", {interrupted: true}, state.stream, {signal});
+  if (accepted(stopped.status)) await clearDelivery(state.stream);
+  return stopped.status;
 }
 
 function badge(state, text) {
@@ -150,11 +200,11 @@ function flush(state) {
     state.inFlight = null;
     if (capture !== state || state.stopping) return;
     if (accepted(status)) {
-      connection = "connected";
+      connection = state.deliveryGaps ? "incomplete" : gameStatus(state) === "waiting" ? "waiting_feed" : "connected";
       state.retryStarted = 0;
       state.attempt = 0;
       state.nextAttempt = 0;
-      void badge(state, "ON");
+      void badge(state, state.deliveryGaps ? "GAP" : connection === "waiting_feed" ? "WAIT" : "ON");
       return;
     }
     setProblem(status);
@@ -185,7 +235,13 @@ function finish(state, alreadyDetached = false, interrupted = false, reason = "i
         connection: socket.open.connection, finalSequence: socket.seq
       }));
       const gap = interrupted || state.queue.length > 0 || state.overflow;
-      await relayRequest(state, "/stop", {sequences, interrupted: gap, reason}, true).catch(() => {});
+      if (state.versioned) await persistDelivery(state).catch(() => {});
+      const delivery = state.versioned ? {version: 2, ack: state.acked, through: state.generated, events: []} : undefined;
+      const stopped = await relayRequest(state, "/stop", {sequences, interrupted: gap, reason, delivery}, true)
+        .catch(() => 0);
+      if (state.versioned && accepted(stopped) && !state.queue.length && state.acked === state.generated) {
+        await clearDelivery(state.stream).catch(() => {});
+      }
     }
     await state.protecting;
     if (state.preventedDiscard) {
@@ -220,20 +276,21 @@ async function attach(selected, interrupted) {
     queue: [], frames: new Map(), sockets: new Map(),
     historyPending: [], historyCount: 0, historyLast: null,
     deliveredRounds: new Set(), latestRound: null,
-    announcements: [], nextAttempt: 0, attempt: 0, retryStarted: 0,
+    legacyAnnouncements: [], generated: 0, acked: 0, nextAttempt: 0, attempt: 0, retryStarted: 0,
     overflow: false, stopping: false, attached: false, paired: false
   };
   capture = state;
   let reason = "interrupted";
   try {
     const opened = await relayRequest(state, "/start", {
-      url: state.url, interrupted, attempt: Math.min(attempt + 1, 10000)
+      url: state.url, interrupted, deliveryVersion: 2, attempt: Math.min(attempt + 1, 10000)
     });
     if (!accepted(opened)) {
       if (capture === state && !state.stopping) setProblem(opened);
       return false;
     }
     state.relayOwned = state.paired = true;
+    if (state.versioned) await persistDelivery(state);
     if (state.stopping) return false;
     state.attaching = chrome.debugger.attach(tab, "1.3").then(() => { state.attached = true; });
     await state.attaching;
@@ -308,6 +365,15 @@ async function maintain() {
       schedule(nextAttempt - Date.now());
       return;
     }
+    const recovery = await recoverDelivery(current, signal);
+    if (!accepted(recovery)) {
+      if (!signal.aborted) {
+        setProblem(recovery);
+        nextAttempt = Date.now() + retryDelay(attempt++);
+        schedule(nextAttempt - Date.now());
+      }
+      return;
+    }
     const found = current.record.enabled ? await restoreTab(signal) : {tab: null, discovery: "paused"};
     if (relay !== current || signal.aborted) return;
     const {tab, discovery} = found;
@@ -373,6 +439,11 @@ async function start(tabId, code) {
       }
       if (previous) previous.close();
       relay = candidate;
+      if (savedDelivery && savedDelivery.client !== candidate.record.client) {
+        await writing;
+        await chrome.storage.local.set({[DELIVERY_KEY + "-" + savedDelivery.stream]: savedDelivery});
+        await clearDelivery(savedDelivery.stream);
+      }
     } else {
       if (!relay || problem) throw new Error("This browser needs a current pairing code from N_CRASH.");
       relay.record.enabled = true;
@@ -382,6 +453,10 @@ async function start(tabId, code) {
     problem = null;
     attempt = nextAttempt = 0;
     connection = "reconnecting";
+    const recovered = await recoverDelivery(relay, scopeAbort.signal);
+    if (!accepted(recovered)) {
+      throw new Error("Pending capture delivery could not be reconciled with the desktop. Check its connection.");
+    }
     if (!(await attach(selected, !code))) {
       if (problem) throw new Error(problem === "expired" ? "Authentication expired." : "Pairing revoked.");
       if (connection === "failed") throw new Error("Could not attach to the Crash tab. Close Chrome DevTools and retry.");
@@ -424,7 +499,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 
   if (method === "Target.attachedToTarget" && CHILD_TARGETS.includes(params.targetInfo.type)) {
     if (state.frames.size >= FRAME_LIMIT) {
-      state.overflow = true;
+      markOverflow(state);
       return;
     }
     const parent = state.frames.get(source.sessionId);
@@ -433,7 +508,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       url: endpointOrigin(params.targetInfo.url, ["https:", "http:"]) || ""};
     const frame = {event, parent};
     state.frames.set(params.sessionId, frame);
-    enqueue(state, event, {frame});
+    enqueue(state, event);
     void enable({...state.tab, sessionId: params.sessionId}).catch(() => {});
     return;
   }
@@ -444,7 +519,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     for (const [key, socket] of state.sockets) {
       if (socket.frame === frame) {
         state.sockets.delete(key);
-        enqueue(state, {kind: "close", connection: socket.open.connection, finalSequence: socket.seq}, {socket});
+        enqueue(state, {kind: "close", connection: socket.open.connection, finalSequence: socket.seq});
       }
     }
     return;
@@ -459,13 +534,13 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (!url || state.sockets.has(key)) return;
     state.lastSocketOpenAt = Date.now();
     if (state.sockets.size >= SOCKET_LIMIT) {
-      state.overflow = true;
+      markOverflow(state);
       return;
     }
     const open = {kind: "open", frame: frameId, connection: crypto.randomUUID(), url};
     const socket = {open, frame, seq: 0};
     state.sockets.set(key, socket);
-    enqueue(state, open, {socket});
+    enqueue(state, open);
     return;
   }
   const incoming = method === "Network.webSocketFrameReceived";
@@ -478,12 +553,12 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const open = {kind: "open", frame: frameId, connection: crypto.randomUUID(), alreadyOpen: true};
     socket = {open, frame, seq: 0};
     state.sockets.set(key, socket);
-    enqueue(state, open, {socket});
+    enqueue(state, open);
   }
   if (!socket) return;
   if (method === "Network.webSocketClosed") {
     state.sockets.delete(key);
-    enqueue(state, {kind: "close", connection: socket.open.connection, finalSequence: socket.seq}, {socket});
+    enqueue(state, {kind: "close", connection: socket.open.connection, finalSequence: socket.seq});
     if (socket.gameFeed && !Array.from(state.sockets.values()).some(other => other.gameFeed)) {
       enqueue(state, {kind: "gap"});
     }
@@ -494,7 +569,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     enqueue(state, {kind: "message", connection: socket.open.connection, seq: ++socket.seq,
       direction: incoming ? "incoming" : "outgoing", summary,
       opcode: params.response.opcode, payloadSize: new TextEncoder().encode(params.response.payloadData).length,
-      browserNs: Math.round(performance.now() * 1000000), observedMs: Date.now()}, {socket});
+      browserNs: Math.round(performance.now() * 1000000), observedMs: Date.now()});
   }
 });
 
@@ -634,7 +709,8 @@ function describe(message, reply) {
 
 const ready = (async () => {
   await chrome.storage.local.setAccessLevel({accessLevel: "TRUSTED_CONTEXTS"});
-  const local = await chrome.storage.local.get(pairingKey);
+  const local = await chrome.storage.local.get([pairingKey, DELIVERY_KEY]);
+  if (validDelivery(local[DELIVERY_KEY])) savedDelivery = local[DELIVERY_KEY];
   const session = await chrome.storage.session.get(TAB_KEY);
   const saved = savedPairing(local[pairingKey]);
   if (saved) {

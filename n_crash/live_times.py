@@ -149,6 +149,12 @@ class LiveRounds:
         with closing(connect(self.path, read_only=self.read_only)) as db:
             db.execute("BEGIN")
             end = db.execute("SELECT COALESCE(max(id),0) FROM raw_messages").fetchone()[0]
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 14:
+                for (identifier,) in db.execute("""SELECT DISTINCT provider_id FROM round_occurrences
+                    WHERE quarantined=1"""):
+                    if identifier in self.rows:
+                        self.remove(self.rows[identifier])
+                    self.conflicts.add(identifier)
             if self.watermark is None:
                 # Establish the raw mark first. Commits during bootstrap are safely re-read and deduplicated.
                 seed, exclusions = load_rounds(self.path, utc_text(now), conflicted=self.conflicts,

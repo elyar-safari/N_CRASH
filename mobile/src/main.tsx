@@ -12,7 +12,7 @@ const names = ['Dashboard', 'Daily Scores', 'Round Explorer', 'Round Comparison'
 type Page = typeof names[number];
 type Value = number | string | boolean | null | undefined;
 type Fields = Record<string, Value>;
-type Round = {id: string; started_utc: string; multiplier: number};
+type Round = {id: string; occurrence_id?: string; started_utc: string; multiplier: number};
 type ReplayRow = {id: string; started_utc: string; actual: number; predicted: number; error: number;
   relative_error: number; within: boolean};
 type Overview = {latest?: Round; total: number; summary: Fields; quality: Fields;
@@ -108,7 +108,7 @@ function Chart({points, title}: {points: {label: string; value: number; second?:
 }
 
 function RoundList({rows}: {rows: Round[]}) {
-  return rows.length ? <ul className="rows">{rows.map(row => <li key={row.id}><div><strong>{row.id}</strong>
+  return rows.length ? <ul className="rows">{rows.map(row => <li key={row.occurrence_id ?? row.id}><div><strong>{row.id}</strong>
     <small>{when(row.started_utc)} Istanbul</small></div><b>{mult(row.multiplier)}</b></li>)}</ul> :
     <p className="muted">No verified completed rounds.</p>;
 }

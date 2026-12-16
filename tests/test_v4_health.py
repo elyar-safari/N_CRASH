@@ -2,7 +2,7 @@ from contextlib import closing
 
 import pytest
 
-from n_crash.storage import connect, initialize
+from n_crash.storage import SCHEMA_VERSION, connect, initialize
 from n_crash.v4_health import (Health, create_backup, gpu_status, list_backups, load_resource_profile,
                                maintain_backups, resources, restore, save_resource_profile)
 from n_crash.v4_store import initialize as initialize_research
@@ -19,7 +19,7 @@ def test_online_backup_restore_and_scheduled_policy(tmp_path):
             writer.execute("INSERT INTO capture_sessions VALUES (1,'recorded','fixture',NULL,'complete')")
         saved = create_backup(directory, capture, research)
         result = restore(directory, saved["id"], "capture", tmp_path / "restored.sqlite3")
-        assert result["schema"] == 13
+        assert result["schema"] == SCHEMA_VERSION
         with closing(connect(tmp_path / "restored.sqlite3", read_only=True)) as db:
             assert db.execute("SELECT source FROM capture_sessions").fetchone()[0] == "recorded"
         with pytest.raises(FileExistsError):
@@ -40,7 +40,7 @@ def test_cpu_fallback_and_health_use_real_local_measurement(tmp_path, monkeypatc
     capture = tmp_path / "capture.sqlite3"
     initialize(capture)
     data = Health().sample(capture, tmp_path / "research.sqlite3", tmp_path / "backups")
-    assert data["database_schema"] == 13 and data["database_read_probe_ms"] > 0
+    assert data["database_schema"] == SCHEMA_VERSION and data["database_read_probe_ms"] > 0
     assert data["database_bytes"] > 0 and data["process_rss_bytes"] > 0
     assert not data["gpu"]["available"]
     config = tmp_path / "resources.json"

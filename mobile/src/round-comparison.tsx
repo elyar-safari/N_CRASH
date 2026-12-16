@@ -2,7 +2,7 @@ import {Fragment, type FormEvent, useEffect, useRef, useState} from 'react';
 import {api, ApiError, type Connection} from './connection';
 
 type CapturedRound = {
-  round_id: string; session_id: number; date: string; start: string; stop: string | null; received: string;
+  round_id: string; session_id: number; occurrence_id?: string; date: string; start: string; stop: string | null; received: string;
   start_original: string; stop_original: string | null; received_original: string;
   multiplier: number; duration_us: number | null; verification: string; scope: string;
 };
@@ -213,7 +213,7 @@ export function RoundComparison({connection, initialMode = 'score', initialRefer
         {picked && <p role="status">Selected {picked.round_id} · {stamp(picked.start)} · {score(picked.multiplier)}</p>}
         {references && <div className="round-comparison-list">
           {!references.items.length && <p>{references.status}</p>}
-          {references.items.map(row => <button type="button" key={row.round_id} onClick={() => setReference(row)}>
+          {references.items.map(row => <button type="button" key={row.occurrence_id ?? row.round_id + '/' + row.session_id + '/' + row.start} onClick={() => setReference(row)}>
             {row.round_id} · {stamp(row.start)} · {score(row.multiplier)}
           </button>)}
           {references.next !== null && <button type="button" onClick={() => void find(references.next!)} disabled={looking}>More rounds</button>}
@@ -304,7 +304,7 @@ export function RoundComparison({connection, initialMode = 'score', initialRefer
           if (!row) return <tr className="score-no-match" key={match.date + index}>
             <td>{match.status}</td><td colSpan={4}><small>Date</small>{match.date}</td></tr>;
           const expanded = opened === row.round_id;
-          return <Fragment key={row.round_id}>
+          return <Fragment key={row.occurrence_id ?? row.round_id + '/' + row.session_id + '/' + row.start}>
             <tr className="score-row">
               <td><small>Round ID</small><button type="button" className="score-record-button"
                 aria-expanded={expanded} aria-label={'Open round ' + row.round_id}

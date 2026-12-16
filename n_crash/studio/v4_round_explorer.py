@@ -312,7 +312,9 @@ class RoundExplorer(Qt.QWidget):
         for title, field in (("Round ID","round_id"), ("Istanbul start","start"), ("Istanbul stop","stop"),
                              ("Original start event","start_original"), ("Stored stop event","stop_original"),
                              ("Collector start receipt (UTC)","start_receipt"), ("Collector result receipt (UTC)","result_receipt"),
-                             ("Stored first seen","first_seen_original"), ("Evidence source","evidence"), ("Capture session","session_id")):
+                             ("Stored first seen","first_seen_original"), ("Evidence source","evidence"), ("Capture session","session_id"),
+                             ("Occurrence ID","occurrence_id"), ("Observation status","observation_status"),
+                             ("Source connection","source_connection")):
             value = row[field]
             label = Qt.QLabel(str(value) if value is not None else "Unavailable")
             label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)

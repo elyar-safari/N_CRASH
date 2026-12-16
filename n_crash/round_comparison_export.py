@@ -15,7 +15,7 @@ COLUMNS = ("Reference date", "Reference round ID", "Reference start (Istanbul)",
            "Actual start (Istanbul)", "Difference (seconds)", "Round ID", "Final multiplier",
            "Stop (Istanbul)", "Duration (seconds)", "Crash receipt (Istanbul)", "Verification",
            "Match status", "Tolerance (seconds)", "Original start", "Original stop", "Original crash receipt",
-           "Capture session", "Scope", "Comparison metadata")
+           "Capture session", "Scope", "Comparison metadata", "Round occurrence ID", "Reference occurrence ID")
 TYPES = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 SHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -37,7 +37,8 @@ def values(ref, metadata, entries, cancel):
                row.get("stop"), numeric_seconds(row.get("duration_us")), row.get("received"), row.get("verification"),
                entry["status"], metadata["tolerance_seconds"], row.get("start_original"), row.get("stop_original"),
                row.get("received_original"), row.get("session_id"), row.get("scope"),
-               json.dumps(metadata, separators=(",", ":")) if index == 0 else None)
+               json.dumps(metadata, separators=(",", ":")) if index == 0 else None,
+               row.get("occurrence_id"), (ref or {}).get("occurrence_id"))
 
 
 def write_csv(output, rows):

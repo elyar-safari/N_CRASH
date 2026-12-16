@@ -18,7 +18,7 @@ from .database_intelligence import HIGH_VERSION, TOLERANCE_VERSIONS, inventory
 from .datasets import DEVELOPMENT_END
 from .feed_rounds import LIVE, MATCHING_CRASH_RECEIPTS
 from .forecast_records import RESEARCH_VERSIONS, classify_candidate, read_forecast_records
-from .formula_forecast import VERSION, annotate, live_round_states
+from .formula_forecast import VERSION, annotate
 from .formula_registry import candidate_metadata, definitions
 from .ingress import receipts_available
 from .istanbul import ISTANBUL, istanbul
@@ -96,23 +96,18 @@ def daily_round_times(db, ties, *, verified_start=False):
     normalization = ("(SELECT timestamp_status FROM ingress_normalization WHERE disposition='accepted' AND message_id=m.id)"
                      if receipts_available(db) else "NULL")
     evidence = db.execute(f"""
-        WITH selected AS (
-            SELECT rowid AS tie, round_id, completion_instant(crashed) AS completed, multiplier
-            FROM rounds WHERE rowid IN ({keys})
-        )
-        SELECT selected.tie, selected.completed, r.started, r.crashed, r.evidence, s.source,
-               (SELECT json_array(m.observed, {normalization}) {MATCHING_CRASH_RECEIPTS}
-                AND s.source='live' AND selected.completed % 1000=0
+        SELECT r.rowid AS tie, completion_instant(r.crashed) AS completed,
+               r.started, r.crashed, r.evidence, s.source,
+               CASE WHEN r.canonical=1 AND r.crash_received IS NOT NULL THEN json_array(r.crash_received,NULL)
+                    ELSE (SELECT json_array(m.observed, {normalization}) {MATCHING_CRASH_RECEIPTS}
+                AND s.source='live' AND completion_instant(r.crashed) % 1000=0
                 AND CASE WHEN json_valid(p.body) THEN json_type(p.body,'$.arguments[0].ts')='integer'
-                    AND json_extract(p.body,'$.arguments[0].ts')=selected.completed / 1000 END
+                    AND json_extract(p.body,'$.arguments[0].ts')=completion_instant(r.crashed) / 1000 END
                 AND completion_instant(m.observed) IS NOT NULL
-                ORDER BY completion_instant(m.observed),m.id LIMIT 1) AS received
-        FROM selected JOIN rounds r ON r.round_id=selected.round_id AND r.multiplier=selected.multiplier
-                                   AND completion_instant(r.crashed)=selected.completed
-        JOIN capture_sessions s ON s.id=r.session_id
-        WHERE s.source IN ('live','recorded')
-        ORDER BY selected.tie, (s.source='live' AND r.evidence=?) DESC, r.rowid
-        """, (*ties, LIVE))
+                ORDER BY completion_instant(m.observed),m.id LIMIT 1) END AS received
+        FROM capture_rounds r JOIN capture_sessions s ON s.id=r.session_id
+        WHERE r.rowid IN ({keys}) AND s.source IN ('live','recorded')
+        """, tuple(ties))
     observations = {}
     for row in evidence:
         observations.setdefault(row["tie"], []).append(row)
@@ -205,11 +200,18 @@ class StudioData:
 
     def rounds(self, limit, before, identifier, known=None):
         with self.lock:
-            self.index.synchronize(microseconds(utc()))
-            order = self.index.order
+            now = microseconds(utc())
+            self.index.synchronize(now)
+            reused = self.reused_occurrences(now)
+            if reused:
+                repeated = {entry[1] for entry in reused}
+                order = sorted([entry for entry in self.index.order if entry[1] not in repeated] + list(reused))
+            else:
+                order = self.index.order
             end = bisect_left(order, (before, identifier)) if before is not None else len(order)
             entries = order[max(0, end - limit):end][::-1]
-            rows = {key: round_row(self.index.rows[key]) for _, key in entries}
+            rows = {entry: reused[entry] if entry in reused else round_row(self.index.rows[entry[1]])
+                    for entry in entries}
             response = {"items": list(rows.values()), "next": list(entries[-1]) if end > limit else None,
                         "total": len(order)}
             if before is not None:
@@ -220,10 +222,41 @@ class StudioData:
             self.round_pages.move_to_end(snapshot)
             if len(self.round_pages) > 64:
                 self.round_pages.popitem(last=False)
-            if prior is not None:
+            if prior is not None and not reused:
                 response.update(items=[row for key, row in rows.items() if row != prior.get(key)],
-                                order=list(rows))
+                                order=[key[1] for key in rows])
             return {**response, "snapshot": snapshot}
+
+    def reused_occurrences(self, now):
+        """Supplement the legacy live series only where explicit provider anchors establish reuse."""
+        with closing(connect(self.path, read_only=True)) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] < 14:
+                return {}
+            rows = db.execute("""
+                WITH repeated AS (
+                    SELECT provider_id FROM round_occurrences WHERE start_ms IS NOT NULL AND crash_ms IS NOT NULL
+                    AND score IS NOT NULL AND quarantined=0 AND duplicate_of IS NULL
+                    GROUP BY provider_id HAVING count(DISTINCT start_ms)>1
+                )
+                SELECT o.id,o.provider_id,o.start_ms,o.crash_ms,o.crash_received,m.observed AS start_received,o.score
+                FROM repeated JOIN round_occurrences o USING(provider_id)
+                JOIN raw_messages m ON m.id=o.start_message
+                JOIN capture_sessions s ON s.id=o.session_id
+                WHERE s.source='live' AND o.quarantined=0 AND o.duplicate_of IS NULL
+                    AND o.crash_ms IS NOT NULL AND o.score IS NOT NULL
+            """).fetchall()
+        result = {}
+        for row in rows:
+            start, crash = row["start_ms"] * 1000, row["crash_ms"] * 1000
+            receipt = receipt_instant(row["crash_received"])
+            start_receipt = receipt_instant(row["start_received"])
+            if (receipt is not None and start_receipt is not None and
+                    start <= crash <= receipt <= now and start_receipt <= now):
+                result[(start, row["provider_id"])] = {
+                    "id": row["provider_id"], "occurrence_id": row["id"], "started_utc": utc_text(start),
+                    "completed_utc": utc_text(crash), "received_utc": utc_text(max(start_receipt, receipt)),
+                    "multiplier": row["score"]}
+        return result
 
     def daily_scores(self, day, limit, order, query, cursor, *, start_time=None, end_time=None, hours=None,
                      basis="completion"):
@@ -258,12 +291,7 @@ class StudioData:
         stored_stamp = "r.started" if by_start else "r.crashed"
         start_instant = "daily_start_instant(r.started, s.source, r.evidence)"
         candidate_instant = start_instant if by_start else "completion_instant(r.crashed)"
-        observation_start = f", {start_instant} AS started" if by_start else ""
-        # A duplicate can supply the missing start of the same completed round.
-        # Conflicting starts leave the round without a verified start instant.
-        valid_start = "CASE WHEN started<=completed THEN started END"
-        score_start = (f", CASE WHEN min({valid_start})=max({valid_start}) THEN min({valid_start}) END AS started"
-                       if by_start else "")
+        start_instant = start_instant if by_start else "completion_instant(r.started)"
         after = f"AND (score_time, tie) {comparison} (?, ?)" if cursor is not None else ""
         wall_filter = f"AND istanbul_minute({stamp})>=? AND istanbul_minute({stamp})<?" if wall_bounds else ""
         with closing(connect(self.path, read_only=True)) as db:
@@ -276,24 +304,36 @@ class StudioData:
                                    deterministic=True)
             result = db.execute(f"""
                 WITH candidates AS MATERIALIZED (
-                    SELECT DISTINCT r.round_id FROM rounds r
-                    JOIN capture_sessions s ON s.id=r.session_id
+                    SELECT r.round_id, r.occurrence_id, r.rowid AS tie, r.multiplier,
+                           {start_instant} AS started, completion_instant(r.crashed) AS completed
+                    FROM capture_rounds r JOIN capture_sessions s ON s.id=r.session_id
                     WHERE s.source IN ('live','recorded') AND r.round_id<>''
                       AND {stored_stamp}>=? AND {stored_stamp}<?
                       AND {candidate_instant}>=? AND {candidate_instant}<?
-                      AND r.multiplier BETWEEN 1 AND ?
-                ), observations AS MATERIALIZED (
-                    SELECT r.round_id, completion_instant(r.crashed) AS completed, r.multiplier, r.rowid AS tie
-                           {observation_start}
-                    FROM candidates JOIN rounds r USING (round_id)
-                    JOIN capture_sessions s ON s.id=r.session_id
-                    WHERE s.source IN ('live','recorded') AND r.crashed IS NOT NULL
-                      AND r.multiplier BETWEEN 1 AND ?
+                      AND r.multiplier BETWEEN 1 AND ? AND r.crashed IS NOT NULL
+                      AND r.quarantined=0 AND r.duplicate_of IS NULL
+                ), ranked AS (
+                    SELECT *,row_number() OVER (
+                        PARTITION BY round_id,completed,multiplier ORDER BY started IS NOT NULL DESC,tie
+                    ) AS preference FROM candidates WHERE completed<=?
                 ), scores AS MATERIALIZED (
-                    SELECT round_id, min(completed) AS completed, min(multiplier) AS multiplier, min(tie) AS tie
-                           {score_start}
-                    FROM observations WHERE completed<=? GROUP BY round_id
-                    HAVING min(completed)=max(completed) AND min(multiplier)=max(multiplier)
+                    SELECT a.*, EXISTS(SELECT 1 FROM candidates b
+                        WHERE b.round_id=a.round_id AND b.completed=a.completed AND b.multiplier=a.multiplier
+                        AND b.started IS NOT NULL AND a.started IS NOT NULL AND b.started<>a.started
+                    ) AS start_conflict
+                    FROM ranked a WHERE a.preference=1
+                    AND (a.started IS NULL OR a.started<=a.completed OR {int(not by_start)})
+                    AND NOT EXISTS (SELECT 1 FROM candidates b
+                        WHERE b.round_id=a.round_id AND
+                            (b.started=a.started OR b.completed=a.completed)
+                            AND (({int(by_start)} AND b.started IS NOT a.started
+                                  AND b.started IS NOT NULL AND a.started IS NOT NULL)
+                                 OR b.completed<>a.completed OR b.multiplier<>a.multiplier))
+                    AND NOT EXISTS (SELECT 1 FROM capture_rounds peer JOIN capture_sessions ps ON ps.id=peer.session_id
+                        WHERE peer.round_id=a.round_id AND ps.source IN ('live','recorded')
+                         AND completion_instant(peer.started)=a.started AND peer.multiplier IS NOT NULL
+                         AND completion_instant(peer.crashed)<=?
+                         AND (completion_instant(peer.crashed)<>a.completed OR peer.multiplier<>a.multiplier))
                 ), interval_scores AS MATERIALIZED (
                     SELECT *, {stamp} AS score_time FROM scores WHERE {stamp}>=? AND {stamp}<? {wall_filter}
                 ), matching AS MATERIALIZED (
@@ -308,14 +348,16 @@ class StudioData:
                     ORDER BY score_time {direction}, tie {direction} LIMIT ?
                 )
                 SELECT * FROM totals LEFT JOIN page ON 1 ORDER BY score_time {direction}, tie {direction}
-                """, (min_prefix, max_prefix, lower, upper, float_info.max, float_info.max, microseconds(now),
-                      lower, upper, *wall_bounds, query, *(cursor or ()), limit + 1)).fetchall()
+                """, (min_prefix, max_prefix, lower, upper, float_info.max, microseconds(now),
+                      microseconds(now), lower, upper, *wall_bounds, query, *(cursor or ()), limit + 1)).fetchall()
             page = [row for row in result[:limit] if row["round_id"] is not None]
             totals = result[0]
             bounds = (totals["first_tie"], totals["last_tie"])
             times = daily_round_times(db, {key for key in (*bounds, *(row["tie"] for row in page)) if key is not None},
                                       verified_start=by_start)
-        items = [{"id": row["round_id"], "multiplier": row["multiplier"], **times[row["tie"]]} for row in page]
+        items = [{"id": row["round_id"], "occurrence_id": row["occurrence_id"],
+                  "multiplier": row["multiplier"], **times[row["tie"]],
+                  **({"started_istanbul": None} if row["start_conflict"] else {})} for row in page]
         return {"date": day.isoformat(), "timezone": ISTANBUL.key, "as_of_utc": now, "basis": basis,
                 "range_start": start.isoformat(), "range_end_exclusive": end.isoformat(),
                 "items": items, "total": totals["total"], "matches": totals["matches"],
@@ -388,7 +430,6 @@ class StudioData:
     def estimates(self, limit, before):
         with self.lock:
             now = microseconds(utc())
-            self.index.synchronize(now)
             with closing(connect(self.path, read_only=True)) as db:
                 rows = list(db.execute("""SELECT rowid AS cursor,* FROM research_runs WHERE model_version=?
                     AND rowid<? ORDER BY rowid DESC LIMIT ?""", (VERSION, before, limit + 1)))
@@ -398,16 +439,15 @@ class StudioData:
                         records.append(decode_run(row))
                     except ValueError:
                         continue
-                states = live_round_states(db, (record["round_id"] for record in records))
-            items = []
-            for record in records:
-                key = record["round_id"]
-                run = annotate(record, self.index.rows.get(key), states[key], now)
-                items.append({**fields(run, ("id", "round_id", "created", "actual", "version", "status", "lead_seconds")),
-                              "cutoff": run["dataset"]["cutoff"],
-                              "formulas": {name: fields(value, FORECAST_FIELDS)
-                                           for name, value in run.get("formulas", {}).items() if isinstance(value, dict)},
-                              "automatic": fields(run.get("automatic_formula") or {}, FORECAST_FIELDS)})
+                items = []
+                for record in records:
+                    run = annotate(db, record, now)
+                    items.append({**fields(run, ("id", "round_id", "occurrence_id", "created", "actual",
+                                                 "version", "status", "lead_seconds")),
+                                  "cutoff": run["dataset"]["cutoff"],
+                                  "formulas": {name: fields(value, FORECAST_FIELDS)
+                                               for name, value in run.get("formulas", {}).items() if isinstance(value, dict)},
+                                  "automatic": fields(run.get("automatic_formula") or {}, FORECAST_FIELDS)})
             return {"items": items, "next": rows[limit - 1]["cursor"] if len(rows) > limit else None}
 
     def legacy(self, limit, offset):

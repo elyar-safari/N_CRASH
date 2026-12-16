@@ -12,6 +12,7 @@ from playwright.sync_api import BrowserContext, Error, sync_playwright
 
 from .diagnostics import OBSERVATION_DATABASE_RETRY, browser_retry_detail, log_application_error
 from .feed_rounds import store_cdp_rounds
+from .capture_delivery import gap_active, interrupted
 from .storage import DATA, TARGET, close_connection, connect, safe_url, save_message, utc
 
 
@@ -61,6 +62,7 @@ def monitor(path, stop: Event, status, *, headless=False, hosts=(), channel="chr
                     except Error as exc:
                         message = browser_retry_detail(exc)
                         with db:
+                            interrupted(db, session, utc(), "separate browser interrupted")
                             log_application_error(db, utc(), message, session=session)
                         status(message)
                         stop.wait(5)
@@ -191,6 +193,7 @@ def capture_page(context, db, session, stop, status, allowed, *, browser_name="G
         changed = False
         with db:
             if dropped or instrument_errors:
+                interrupted(db, session, utc(), "separate browser queue or attachment loss")
                 log_application_error(db, utc(), f"Queue drops: {dropped}; target attachment errors: {instrument_errors}",
                                       session=session)
             if write_failures:
@@ -252,6 +255,8 @@ def capture_page(context, db, session, stop, status, allowed, *, browser_name="G
                 observed_sequences.pop(args[1], None)
         batch.clear()
         dropped = instrument_errors = write_failures = 0
+        if gap_active(db, session, None):
+            status("Capture data gaps unresolved.")
         if changed and rounds_changed:
             rounds_changed()
         return True
@@ -269,7 +274,10 @@ def capture_page(context, db, session, stop, status, allowed, *, browser_name="G
     attach(page.main_frame)
     try:
         response = page.goto(TARGET, wait_until="commit", timeout=15000)
-        status(f"{browser_name} connected | HTTP {response.status if response else '?'}")
+        if gap_active(db, session, None):
+            status("Capture data gaps unresolved.")
+        else:
+            status(f"{browser_name} connected | HTTP {response.status if response else '?'}")
         with db:
             db.execute("UPDATE capture_sessions SET status='observing' WHERE id=?", (session,))
         next_attach = 0.0

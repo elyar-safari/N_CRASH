@@ -118,7 +118,8 @@ def test_daily_scores_agrees_with_windows_completed_rounds(monkeypatch, tmp_path
         with closing(connect(database, read_only=True)) as db:
             stored_receipt = db.execute(f"SELECT {CRASH_RECEIPT} FROM rounds r WHERE r.round_id=?", (raw[0],)).fetchone()[0]
         assert stored_receipt == receipt
-        assert scores["items"] == [{"id": raw[0], "completed_istanbul": completed, "multiplier": float(raw[3]),
+        assert scores["items"] == [{"id": raw[0], "occurrence_id": table.item(0, 6).data(Qt.ItemDataRole.UserRole),
+                                    "completed_istanbul": completed, "multiplier": float(raw[3]),
                                     "started_istanbul": istanbul(raw[1]).isoformat(timespec="milliseconds"),
                                     "received_istanbul": istanbul(stored_receipt).isoformat(), "timing_approximate": False}]
         assert scores["first_completed_istanbul"] == scores["last_completed_istanbul"] == completed

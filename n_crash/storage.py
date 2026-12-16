@@ -37,7 +37,7 @@ ROOT = project_root()
 TARGET = "https://ca.1xbet.com/tr/games/crash"
 DATA = Path(os.environ["N_CRASH_DATA_DIR"]).resolve() if os.environ.get("N_CRASH_DATA_DIR") else ROOT / "data"
 COLLECTOR_CLOCK = uuid4().hex
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 15
 CONNECTION_CACHE_KIB = ContextVar("connection_cache_kib", default=None)
 SENSITIVE = re.compile(
     r"token|cookie|secret|password|passphrase|(?:^|[-_])pwd$|authorization|credential|session[-_]?id|"
@@ -200,6 +200,9 @@ def connect(path, *, read_only=False):
     db.execute("PRAGMA foreign_keys=ON")
     if (cache := CONNECTION_CACHE_KIB.get()) is not None:
         db.execute(f"PRAGMA cache_size=-{cache}")
+    from .round_projection import install_legacy_view
+
+    install_legacy_view(db)
     return db
 
 
@@ -362,6 +365,21 @@ def initialize(path):
                 ON candidate_features(session_id,round_id,name,available) WHERE profile IS NULL""")
             db.execute("PRAGMA user_version=13")
             version = 13
+        if version == 13:
+            from .capture_delivery import SCHEMA as delivery_schema
+            from .occurrences import SCHEMA as occurrence_schema
+
+            for statement in (*occurrence_schema, *delivery_schema):
+                db.execute(statement)
+            db.execute("PRAGMA user_version=14")
+            version = 14
+        if version == 14:
+            from .round_projection import SCHEMA as projection_schema
+
+            for statement in projection_schema:
+                db.execute(statement)
+            db.execute("PRAGMA user_version=15")
+            version = 15
         if version != SCHEMA_VERSION:
             raise RuntimeError(f"Unsupported SQLite schema version {version}")
 

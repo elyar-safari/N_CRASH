@@ -24,7 +24,10 @@ SIGNAL_FAMILIES = (
 )
 
 
-def verified_feed_inputs(db, cutoff, before_round=None):
+def verified_feed_inputs(db, cutoff, before_round=None, *, exclusive=False):
+    from .research_data import microseconds, receipt_instant
+
+    boundary = microseconds(cutoff) if exclusive else None
     observations = []
     seen = set()
     for row in db.execute(
@@ -44,7 +47,13 @@ def verified_feed_inputs(db, cutoff, before_round=None):
         identifier = int(identifier)
         if identifier in seen or (before_round is not None and identifier >= before_round):
             continue
-        if row["receipt"] is None or row["receipt"] > cutoff:
+        if row["receipt"] is None:
+            continue
+        if exclusive:
+            times = [receipt_instant(row[key]) for key in ("created", "started", "crashed", "receipt")]
+            if any(value is None for value in times) or any(value >= boundary for value in times):
+                continue
+        elif row["receipt"] > cutoff:
             continue
         try:
             snapshot = json.loads(row["feed_context"])

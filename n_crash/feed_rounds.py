@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 import json
 
+from . import occurrences
+
 HISTORY = "Game feed registration history"
 LIVE = "Game feed crash result"
 STAGE_WINDOW_US = 20_000_000
@@ -79,7 +81,40 @@ def round_fields(record):
     return {}
 
 
-def store_round_event(db, session, message, observed, name, fields):
+PROJECT_ORIGINAL = object()
+
+
+def store_round_event(db, session, message, observed, name, fields, *, project=PROJECT_ORIGINAL,
+                      deferred_scores=None):
+    key, status = None, "accepted"
+    lifecycle = name in ("OnStage", "OnStart", "OnCrash") and "l" in fields
+    if lifecycle:
+        key, status = occurrences.record(db, session, message, observed, name, fields,
+                                         deferred_scores=deferred_scores)
+        if status in ("duplicate", "quarantined", "ignored"):
+            # Historical readers verify all linked original evidence, including contradictions.
+            provider_id = f"feed-{fields['l']}"
+            if status == "quarantined" and db.execute(
+                "SELECT 1 FROM rounds WHERE session_id=? AND round_id=?", (session, provider_id)
+            ).fetchone():
+                link(db, session, provider_id, message)
+            return key, status
+        # The old (session, provider ID) projection cannot store a reused ID in that session.
+        prior = db.execute("""SELECT 1 FROM round_occurrences current JOIN round_occurrences first
+            ON first.session_id=current.session_id AND first.provider_id=current.provider_id
+            AND first.anchor_message<current.anchor_message
+            WHERE current.id=? AND (first.start_ms IS NOT NULL OR first.score IS NOT NULL)
+            LIMIT 1""", (key,)).fetchone()
+        if prior:
+            return key, status
+    if project is PROJECT_ORIGINAL:
+        project = fields
+    if project is not None:
+        project_round_event(db, session, message, observed, name, project)
+    return key, status
+
+
+def project_round_event(db, session, message, observed, name, fields):
     if name == "OnStage" and "l" in fields:
         db.execute("""INSERT INTO round_stages VALUES (?,?,?,?,?)
             ON CONFLICT(session_id,round_id) DO NOTHING""",

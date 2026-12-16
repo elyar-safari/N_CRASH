@@ -350,9 +350,9 @@ class FormulaPerformance(Qt.QDialog):
         paired = source.get("pairs", {})
         predictions = paired.get(key, ())
         if self.actual_rounds is None:
-            actual = [(point.round_id, point.actual) for point in reversed(paired.get("historical", ()))]
+            actual = [(point.round_id, point.actual, point.occurrence) for point in reversed(paired.get("historical", ()))]
         else:
-            actual = [(row.identifier, row.multiplier) for row in self.actual_rounds]
+            actual = [(row.identifier, row.multiplier, (row.session, row.start)) for row in self.actual_rounds]
         points = chart_rounds(actual[-scope:], predictions)
         scale = self.chart_scale.currentData()
         inputs = key, self.chart_formula.currentText(), scale, tuple(points)

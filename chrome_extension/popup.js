@@ -34,10 +34,12 @@ function showState(current) {
   roundPanel.hidden = !current.running;
   const states = {
     connected: "Connected. The desktop verified a capture heartbeat.",
+    waiting_feed: "Waiting for feed. The desktop verified the Chrome relay.",
+    incomplete: "Connected to the desktop. Capture has unresolved delivery gaps.",
     reconnecting: "Reconnecting. The saved browser credential will be retried automatically.",
     waiting_tab: current.autoResume ? "Waiting for browser tab. Select a Crash tab if more than one is open."
       : "Waiting for browser tab. Capture is paused.",
-    unavailable: "Extension unavailable to N_CRASH. Start the desktop relay to pair this browser.",
+    unavailable: "Pairing required. Start the desktop relay to pair this browser.",
     expired: "Authentication expired. Generate a new code in N_CRASH.",
     revoked: "Pairing revoked or no longer recognized. Use a new code from N_CRASH.",
     failed: "Connection failed. Check the desktop relay and close DevTools if it is attached to this tab."
@@ -108,7 +110,7 @@ if (tab?.id !== undefined) {
       status.textContent = "Extension unavailable. Reload N_CRASH Tab Capture in Chrome.";
     }
   }
-  await refresh();
+  void refresh();
   setInterval(refresh, 750);
   resume.addEventListener("click", async () => {
     working = resume.disabled = true;
@@ -137,6 +139,7 @@ if (tab?.id !== undefined) {
       working = start.disabled = false;
     }
   });
+  start.disabled = false;
   document.querySelector("#history-pick").addEventListener("click", async event => {
     const button = event.currentTarget;
     button.disabled = true;

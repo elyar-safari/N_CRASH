@@ -191,9 +191,11 @@ def walk_forward(rounds, threshold, minimum=20, *, check_timing=True):
     }, records
 
 
-def completed(db, session, start="", end="", *, include_screen=True):
+def completed(db, session, start="", end="", *, include_screen=True, occurrence_history=False):
+    source = "capture_rounds" if occurrence_history else "rounds"
+    qualification = "AND quarantined=0 AND duplicate_of IS NULL" if occurrence_history else ""
     return list(db.execute(
-        """SELECT * FROM rounds WHERE session_id=? AND multiplier IS NOT NULL
+        f"""SELECT * FROM {source} WHERE session_id=? AND multiplier IS NOT NULL {qualification}
            AND (?='' OR COALESCE(started,first_seen)>=?) AND (?='' OR COALESCE(started,first_seen)<?)
            AND (? OR (started IS NOT NULL AND crashed IS NOT NULL AND evidence NOT IN (?,?)))
            ORDER BY COALESCE(started,first_seen),rowid""",
@@ -228,7 +230,8 @@ def experiment(path, session, threshold, start="", end="", *, archive=None):
     return {"experiment": run, **results}
 
 
-def timed_feed_experiment_rounds(db, archive, *, cutoff=None, before_round=None, require_receipt=False):
+def timed_feed_experiment_rounds(db, archive, *, cutoff=None, before_round=None, require_receipt=False,
+                                exclusive=False):
     cutoff = cutoff or utc()
     rounds = {}
     if archive and archive.is_file():
@@ -238,20 +241,33 @@ def timed_feed_experiment_rounds(db, archive, *, cutoff=None, before_round=None,
         }
     archive_count = len(rounds)
     feed = {}
+    conflicts = set()
     proof = "AND received <= ?" if require_receipt else ""
     receipt = f", {CRASH_RECEIPT} AS received" if require_receipt else ""
+    operator = "<" if exclusive else "<="
+    if exclusive and require_receipt:
+        proof = "AND received < ?"
+    quarantine = """AND NOT EXISTS(SELECT 1 FROM round_occurrences o WHERE o.provider_id=r.round_id
+                    AND o.session_id=r.session_id AND o.quarantined=1)""" if exclusive else ""
     params = (FEED_LIVE, cutoff, cutoff, cutoff) if require_receipt else (FEED_LIVE, cutoff, cutoff)
     for row in db.execute(
         f"""SELECT r.round_id,r.started,r.crashed,r.multiplier{receipt} FROM rounds r
            JOIN capture_sessions s ON s.id=r.session_id
            WHERE s.source='live' AND r.evidence=? AND r.multiplier IS NOT NULL
-             AND r.started<=r.crashed AND r.crashed<=? AND r.first_seen<=? {proof} ORDER BY r.rowid""", params,
+             AND r.started<=r.crashed AND r.crashed{operator}? AND r.first_seen{operator}? {proof} {quarantine} ORDER BY r.rowid""", params,
     ):
         identifier = row["round_id"].removeprefix("feed-")
         if identifier.isascii() and identifier.isdecimal() and len(identifier) <= 16:
             identifier = int(identifier)
             if before_round is None or identifier < before_round:
+                previous = feed.get(identifier)
+                if exclusive and previous and any(previous[key] != row[key]
+                                                   for key in ("started", "crashed", "multiplier")):
+                    conflicts.add(identifier)
                 feed[identifier] = row
+    for identifier in conflicts:
+        feed.pop(identifier, None)
+        rounds.pop(identifier, None)
     overlap = len(rounds.keys() & feed.keys())
     rounds.update(feed)
     return sorted(rounds.values(), key=lambda row: row["started"]), {
@@ -355,31 +371,58 @@ def next_round_forecast(path, threshold, archive=None):
         return forecast_for_db(db, threshold, archive)
 
 
-def forecast_for_db(db, threshold, archive=None, *, before_round=None, feed_features=None, fit_receipt=None):
-    cutoff = utc()
+def forecast_for_db(db, threshold, archive=None, *, before_round=None, feed_features=None, fit_receipt=None,
+                    cutoff=None):
+    strict = cutoff is not None
+    cutoff = cutoff or utc()
     archived = []
     live_rows = db.execute(
-            """SELECT round_id,multiplier FROM rounds
+            """SELECT round_id,multiplier,session_id,first_seen,started,crashed,evidence FROM rounds
                WHERE session_id IN (SELECT id FROM capture_sessions WHERE source='live')
                  AND round_id GLOB 'feed-[0-9]*' AND multiplier IS NOT NULL
-               AND evidence IN (?,?) AND first_seen<=? AND (crashed IS NULL OR crashed<=?)
+               AND evidence IN (?,?) AND first_seen<? AND (crashed IS NULL OR crashed<?)
+               AND (started IS NULL OR started<?)
+               AND (?=0 OR EXISTS (
+                   SELECT 1 FROM round_events e JOIN raw_messages m ON m.id=e.message_id
+                   JOIN parsed_events p ON p.message_id=m.id
+                   WHERE e.session_id=rounds.session_id AND e.round_id=rounds.round_id
+                   AND m.observed<? AND m.direction='incoming' AND p.protocol='signalr-json'
+                   AND CASE WHEN json_valid(p.body) THEN (
+                       p.target='OnCrash' AND matches_crash(p.body,rounds.round_id,rounds.multiplier)
+                       OR p.target='OnRegistration' AND rounds.evidence=? AND EXISTS (
+                           SELECT 1 FROM json_each(p.body,'$.arguments[0].fs') h
+                           WHERE rounds.round_id='feed-' || json_extract(h.value,'$.l')
+                           AND rounds.multiplier=json_extract(h.value,'$.f'))) END))
+               AND NOT EXISTS (SELECT 1 FROM round_occurrences o
+                   WHERE o.session_id=rounds.session_id AND o.provider_id=rounds.round_id AND o.quarantined=1)
                ORDER BY evidence=? ASC, rowid""",
-        (FEED_HISTORY, FEED_LIVE, cutoff, cutoff, FEED_LIVE),
+        (FEED_HISTORY, FEED_LIVE, cutoff, cutoff, cutoff, strict, cutoff, FEED_HISTORY, FEED_LIVE),
     ).fetchall()
     if archive and archive.is_file():
         stored = archive_rounds(archive.read_bytes())
-        archived = [row for row in stored if row["crashed"] <= cutoff
+        archived = [row for row in stored if row["crashed"] < cutoff
                     and (before_round is None or row["round_id"] < before_round)]
 
     values = {row["round_id"]: row["multiplier"] for row in archived}
     live = {}
+    sources = {row["round_id"]: ("archive", row) for row in archived}
+    linked = {}
+    ambiguous = set()
     for row in live_rows:
         identifier = row["round_id"].removeprefix("feed-")
         if identifier.isascii() and identifier.isdecimal() and len(identifier) <= 16:
             key = int(identifier)
             if before_round is None or key < before_round:
+                if strict and row["started"] and row["crashed"]:
+                    timed = (row["started"], row["crashed"], row["multiplier"])
+                    if key in linked and linked[key] != timed:
+                        ambiguous.add(key)
+                    linked[key] = timed
                 live[key] = row["multiplier"]
+                sources[key] = ("capture", dict(row))
     values.update(live)
+    for key in ambiguous:
+        values.pop(key, None)
     if not values:
         return {"status": "Waiting for completed game feed rounds", "threshold": threshold,
                 "calculation_status": "insufficient-data"}
@@ -424,7 +467,8 @@ def forecast_for_db(db, threshold, archive=None, *, before_round=None, feed_feat
         training_hash = state_digest(list(zip(ordered_ids, ordered_values)))
         fit_receipt.update(
             dataset={"cutoff": cutoff, "sha256": training_hash, "rounds": len(values)},
-            fitted_inputs={"training_sha256": training_hash},
+            fitted_inputs={"training_sha256": training_hash,
+                           "full_row_sha256": state_digest([sources[key] for key in ordered_ids])},
             feature_definitions={"completed_multipliers": "Prior provider round outcomes in round ID order",
                                  "previous_point_group": "Previous multiplier at least 2×",
                                  "previous_threshold_group": "Previous multiplier at or above configured threshold",
@@ -461,8 +505,10 @@ def forecast_for_db(db, threshold, archive=None, *, before_round=None, feed_feat
             result["chance_of_reaching_threshold_percent"] = round(probability * 100, 2)
             if fit is not None:
                 fit["use_conditional_threshold"] = True
-    phase_history = verified_feed_inputs(db, cutoff, before_round) if feed_features and before_round is not None else ()
-    timed = nonoverlapping_feed_rows(db, cutoff=cutoff, before_round=before_round, require_receipt=True)
+    phase_history = (verified_feed_inputs(db, cutoff, before_round, exclusive=strict)
+                     if feed_features and before_round is not None else ())
+    timed = nonoverlapping_feed_rows(db, cutoff=cutoff, before_round=before_round,
+                                    require_receipt=True, exclusive=strict)
     if timed:
         previous = timed[-1]
         if int(previous["round_id"].removeprefix("feed-")) == latest and consecutive_rounds(previous["crashed"], cutoff):

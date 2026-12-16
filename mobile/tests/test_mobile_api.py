@@ -296,7 +296,8 @@ def test_daily_scores_preserves_distinct_start_crash_and_matching_receipt(client
     response = browser.get("/api/daily-scores", params={"day": "2026-12-11", "start": "00:00", "end": "00:59"})
     assert response.status_code == 200
     rows = {row["id"]: row for row in response.json()["items"]}
-    assert rows["feed-6109"] == {"id": "feed-6109", "multiplier": 2.47,
+    assert rows["feed-6109"]["occurrence_id"]
+    assert {k: v for k, v in rows["feed-6109"].items() if k != "occurrence_id"} == {"id": "feed-6109", "multiplier": 2.47,
         "started_istanbul": "2026-12-10T23:59:59.785+03:00", "completed_istanbul": "2026-12-11T00:00:00.485+03:00",
         "received_istanbul": "2026-12-11T00:00:02.135700+03:00", "timing_approximate": False}
     assert rows["recorded-seconds"]["completed_istanbul"] == "2026-12-11T00:45:10+03:00"
@@ -644,9 +645,33 @@ def test_frozen_estimate_keeps_cutoff_and_score_and_omits_extra_fields(client, d
     response = browser.get("/api/estimates")
     assert response.status_code == 200
     item = response.json()["items"][0]
-    assert (item["id"], item["cutoff"], item["actual"]) == (identifier, cutoff, latest.multiplier)
-    assert item["status"] == "Scored · pre-start"
+    assert (item["id"], item["cutoff"], item["actual"]) == (identifier, cutoff, None)
+    assert item["status"] == "Archived · occurrence unverified"
+    assert "lead_seconds" not in item
     assert item["formulas"]["rolling"] == {"value": 2.41, "n": 28}
+
+    from n_crash.occurrences import save_prediction, score_pending
+    from n_crash.feed_rounds import store_round_event
+    from n_crash.storage import save_message, utc
+
+    with closing(connect(path)) as db, db:
+        target = db.execute("SELECT * FROM round_occurrences WHERE session_id=? AND provider_id=?",
+                            (latest.session, latest.identifier)).fetchone()
+        stage_time = utc_text(latest.start - 3_000_000)
+        fields = {"l": target["provider_round_id"], "ts": (latest.start - 3_000_000) // 1000}
+        message = save_message(db, latest.session, target["connection"], 3, stage_time, "incoming",
+                               json.dumps({"type": 1, "target": "OnStage", "arguments": [fields]}) + "\x1e")
+        store_round_event(db, latest.session, message, stage_time, "OnStage", fields)
+        canonical = forecast_key(target["id"])
+        save_prediction(db, canonical, target["id"], created, cutoff, "formula", "Rolling", FORECAST_VERSION,
+                        "rolling", "a" * 64, {"rolling": 2.41})
+        score_pending(db, target["id"], utc())
+        insert_run(db, canonical, created, {"dataset": {"cutoff": cutoff, "sha256": "fixture-input"},
+                   "round_id": latest.identifier, "occurrence_id": target["id"],
+                   "formulas": {"rolling": {"value": 2.41}}}, {}, FORECAST_VERSION)
+    scored = browser.get("/api/estimates").json()["items"][0]
+    assert (scored["id"], scored["actual"], scored["status"], scored["lead_seconds"]) == (
+        canonical, latest.multiplier, "Scored · pre-start", 1.0)
 
 
 def test_loopback_scope_and_private_certificate(tmp_path):

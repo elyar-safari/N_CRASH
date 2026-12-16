@@ -3,7 +3,7 @@ import {api, ApiError, type Connection} from './connection';
 import {RoundComparison, type ReferenceRound} from './round-comparison';
 
 type RecordRow = {
-  round_id: string; session_id: number; date: string | null; start: string | null; stop: string | null;
+  round_id: string; session_id: number; occurrence_id?: string; observation_status?: string; date: string | null; start: string | null; stop: string | null;
   multiplier: number | null; date_basis: string; evidence: string; repeated_capture: boolean;
   start_original: string | null; stop_original: string | null; first_seen_original: string; result_receipt: string | null;
 };
@@ -115,7 +115,7 @@ function RoundIDLookup({connection}: {connection: Connection}) {
         <thead><tr><th scope="col">Round ID</th><th scope="col">Date</th><th scope="col">Start time</th>
           <th scope="col">Stop time</th><th scope="col">Final score</th></tr></thead>
         <tbody>{result.rows.map(row => {
-          const key = row.round_id + '/' + row.session_id;
+          const key = row.occurrence_id ?? row.round_id + '/' + row.session_id;
           const opened = selected === key;
           return <Fragment key={key}>
             <tr className="score-row">

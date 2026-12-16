@@ -19,10 +19,11 @@ def snapshot(path, limit=50):
     with closing(connect(path, read_only=True)) as db:
         db.execute("BEGIN")
         rounds = [dict(row) for row in db.execute(
-            """SELECT r.round_id AS id,r.started AS started_utc,r.crashed AS completed_utc,r.multiplier
-               FROM rounds r JOIN capture_sessions s ON s.id=r.session_id
+            """SELECT r.round_id AS id,r.started AS started_utc,r.crashed AS completed_utc,r.multiplier,r.occurrence_id
+               FROM capture_rounds r JOIN capture_sessions s ON s.id=r.session_id
                WHERE s.source='live' AND r.evidence='Game feed crash result'
                      AND r.started IS NOT NULL AND r.crashed IS NOT NULL AND r.multiplier>=1
+                     AND r.quarantined=0 AND r.duplicate_of IS NULL
                ORDER BY r.started DESC,r.session_id DESC LIMIT ?""", (limit,))]
         health = {"schema_version": db.execute("PRAGMA user_version").fetchone()[0],
                   "storage_readable": True, "capture_state": "unreported"}

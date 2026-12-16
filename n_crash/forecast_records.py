@@ -95,6 +95,7 @@ def read_forecast_records(path, *, include_legacy=False, versions=RESEARCH_VERSI
                 provenance = {"record_integrity": "legacy", "training": "not independently established",
                               "cutoff": row["started"], "calculated": row["created"], "source": "round_forecasts",
                               "fitted_parameters": "no separate parameter receipt"}
+                display = dict(row)
                 if fit_row is not None:
                     try:
                         fit = decode_run(fit_row)
@@ -108,8 +109,18 @@ def read_forecast_records(path, *, include_legacy=False, versions=RESEARCH_VERSI
                     else:
                         provenance.update(fitted_parameters="recorded", fit_record=fit_id,
                                           cutoff=fit["dataset"]["cutoff"])
+                        if fit.get("prediction_id"):
+                            from .occurrences import verdict
+                            from .research_data import microseconds
+                            from .storage import utc
+
+                            scoring = verdict(db, fit["prediction_id"], microseconds(utc()))
+                            display.update(actual=scoring["actual"])
+                            provenance.update(prediction_id=fit["prediction_id"],
+                                              occurrence_id=fit.get("occurrence_id"),
+                                              scoring_status=scoring["status"])
                 yield {"kind": kind, "formula_key": "stat:historical-median" if baseline else definition.key,
-                       "version": "legacy-point-forecast", "record": dict(row),
+                       "version": "legacy-point-forecast", "record": display,
                        "probability": {"status": "available" if probability_available else "unavailable",
                                        "formula_key": aliases[key].key,
                                        "classification": aliases[key].role,

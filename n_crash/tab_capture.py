@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .analysis import forecast_for_db
+from . import capture_delivery, occurrences
+from .research_data import microseconds
 from .browser_pairing import BrowserPairing, MemoryPairing, sign
 from .chart_ocr import ChartReader
 from .chart_rounds import EVIDENCE, HISTORY_EVIDENCE, ChartTracker
@@ -102,7 +104,6 @@ class TabCapture:
         self.status = status
         self.forecast_threshold = forecast_threshold
         self.archive = archive
-        self.last_started_round = 0
         self.session = None
         self.last_seen = None
         self.chart_reader = None
@@ -137,19 +138,27 @@ class TabCapture:
                     if isinstance(event, dict):
                         connection = event.get("connection")
                         if isinstance(connection, str) and ID.fullmatch(connection):
-                            close_connection(self.db, self.session, connection, now, event.get("finalSequence"))
+                            self.close_socket(connection, now, event.get("finalSequence"))
             self.db.execute("UPDATE connections SET closed=? WHERE session_id=? AND closed IS NULL",
                             (now, self.session))
             self.db.execute("UPDATE capture_sessions SET ended=?,status='stopped' WHERE id=?",
                             (now, self.session))
         self.session = self.last_seen = None
-        self.last_started_round = 0
         self.feed_features.clear()
         self.chart_tracker = ChartTracker()
         self.reading_chart = False
         if self.chart_reader is not None:
             self.chart_reader.close()
             self.chart_reader = None
+
+    def close_socket(self, connection, observed, final_sequence):
+        close_connection(self.db, self.session, connection, observed, final_sequence)
+        if capture_delivery.sequence(final_sequence, 0):
+            count = self.db.execute("""SELECT count(*) FROM raw_messages
+                WHERE session_id=? AND connection=? AND seq BETWEEN 1 AND ?""",
+                                    (self.session, connection, final_sequence)).fetchone()[0]
+            if count < final_sequence:
+                capture_delivery.interrupted(self.db, self.session, observed, "socket sequence incomplete")
 
     def history(self, rounds):
         if self.session is None:
@@ -210,7 +219,59 @@ class TabCapture:
             self.status(f"Chart result recorded: {multiplier:.2f}x")
         return 204
 
-    def batch(self, events):
+    def batch(self, events, *, stream=None):
+        if isinstance(events, dict):
+            if self.session is None:
+                return 409
+            if not capture_delivery.envelope(events):
+                return 400
+            stages = {}
+            scoring = set()
+            changed = False
+
+            def process(item):
+                nonlocal changed
+                kind = item.get("kind")
+                if kind == "message":
+                    connection, seq = item.get("connection"), item.get("seq")
+                    if not isinstance(connection, str) or not capture_delivery.sequence(seq):
+                        return "unresolved"
+                    if not self.db.execute("SELECT 1 FROM connections WHERE session_id=? AND id=?",
+                                           (self.session, connection)).fetchone():
+                        return "unresolved"
+                    existing = self.db.execute("""SELECT id FROM raw_messages
+                        WHERE session_id=? AND connection=? AND seq=?""",
+                                               (self.session, connection, seq)).fetchone()
+                    if existing is not None:
+                        # A fresh delivery number must not silently alias an earlier frame.
+                        capture_delivery.anomaly(self.db, stream, self.session, utc(), "reused socket sequence", seq)
+                        return "unresolved"
+                    changed |= bool(self.record(item, stages, deferred_scores=scoring))
+                    return "accepted" if self.db.execute("""SELECT 1 FROM raw_messages
+                        WHERE session_id=? AND connection=? AND seq=?""",
+                                                         (self.session, connection, seq)).fetchone() else "unresolved"
+                if kind not in ("frame", "open", "close", "gap", "overflow"):
+                    return "unresolved"
+                changed |= bool(self.record(item, stages))
+                return "accepted"
+
+            with self.db:
+                was_incomplete = capture_delivery.gap_active(self.db, self.session, stream)
+                if not capture_delivery.reconcile(self.db, stream, self.session, events, utc(), process):
+                    return 400
+                if was_incomplete and not capture_delivery.gap_active(self.db, self.session, stream):
+                    scoring.update(row[0] for row in self.db.execute("""SELECT DISTINCT o.id
+                        FROM round_occurrences o JOIN predictions p ON p.occurrence_id=o.id
+                        WHERE o.session_id=? AND o.crash_ms IS NOT NULL AND o.quarantined=0
+                        AND NOT EXISTS (SELECT 1 FROM prediction_scores s WHERE s.prediction_id=p.id)""",
+                                                                     (self.session,)))
+                for occurrence_id in scoring:
+                    occurrences.score_pending(self.db, occurrence_id, utc())
+                self.forecast_staged(stages)
+            self.last_seen = monotonic()
+            if changed and self.rounds_changed:
+                self.rounds_changed()
+            return 204
         if self.session is None:
             return 409
         if not isinstance(events, list) or len(events) > MAX_EVENTS:
@@ -222,22 +283,30 @@ class TabCapture:
             stages = {}
             for item in events:
                 changed |= bool(self.record(item, stages))
-            if self.forecast_threshold and stages:
-                identifier = max(stages)
-                self.forecast_round(identifier, stages[identifier])
+            self.forecast_staged(stages)
         self.last_seen = monotonic()
         if changed and self.rounds_changed:
             self.rounds_changed()
         return 204
 
-    def record(self, item, stages):
+    def forecast_staged(self, stages):
+        if self.forecast_threshold and stages:
+            latest = self.db.execute("""SELECT id FROM round_occurrences WHERE session_id=? AND stage_message IS NOT NULL
+                ORDER BY stage_message DESC,rowid DESC LIMIT 1""", (self.session,)).fetchone()
+            if latest and latest["id"] in stages:
+                identifier, features = stages[latest["id"]]
+                self.forecast_round(latest["id"], identifier, features)
+
+    def record(self, item, stages, *, deferred_scores=None):
         kind = item.get("kind")
         now = utc()
         if kind == "gap":
+            capture_delivery.interrupted(self.db, self.session, now, "capture interrupted")
             log_application_error(self.db, now, "Chrome observation interrupted; collection continuity unknown",
                                   session=self.session)
             return
         if kind == "overflow":
+            capture_delivery.interrupted(self.db, self.session, now, "relay overflow")
             log_application_error(self.db, now, "Chrome tab capture buffer overflowed", session=self.session)
             return
         if kind == "frame":
@@ -270,7 +339,7 @@ class TabCapture:
                     (self.session, connection, frame, endpoint, now),
                 )
         elif kind == "close":
-            close_connection(self.db, self.session, connection, now, item.get("finalSequence"))
+            self.close_socket(connection, now, item.get("finalSequence"))
             self.feed_features.pop(connection, None)
         elif kind == "message":
             seq, direction = item.get("seq"), item.get("direction")
@@ -302,21 +371,16 @@ class TabCapture:
                     changed = False
                     for name, fields in events:
                         observed = self.new_round_evidence(name, fields) if self.compare_previous_rounds else fields
-                        if observed is not None:
-                            store_round_event(self.db, self.session, message, now, name, observed)
-                        if name == "OnRegistration" and "fs" in fields:
-                            self.db.executemany(
-                                "UPDATE round_forecasts SET actual=? WHERE round_id=? AND actual IS NULL",
-                                ((row["f"], f'feed-{row["l"]}') for row in fields["fs"]),
-                            )
+                        occurrence_id, disposition = store_round_event(
+                            self.db, self.session, message, now, name, fields, project=observed,
+                            deferred_scores=deferred_scores)
                         snapshot = None
-                        if self.forecast_threshold and name in PHASE_EVENTS:
+                        if self.forecast_threshold and name in PHASE_EVENTS and disposition == "accepted":
                             if connection not in self.feed_features:
                                 self.feed_features[connection] = FeedFeatures()
                             snapshot = self.feed_features[connection].observe(name, now, fields)
-                        if "l" in fields and (name in ("OnStart", "OnCrash")
-                                              or name == "OnStage" and self.forecast_threshold):
-                            self.track_forecast(name, fields, stages, snapshot)
+                        if occurrence_id and disposition in ("accepted", "unverified"):
+                            self.track_forecast(name, fields, occurrence_id, stages, snapshot)
                         changed |= name in ("OnStage", "OnStart", "OnCrash") and "l" in fields
                     return changed
             else:
@@ -332,47 +396,33 @@ class TabCapture:
                 (f"feed-{row['l']}", self.session, row["f"], LIVE, HISTORY)).fetchone()]}
         if name == "OnCrash" and "l" in fields and "f" in fields and self.db.execute(
                 """SELECT 1 FROM rounds WHERE round_id=? AND session_id!=? AND multiplier=?
-                   AND evidence=? AND crashed IS ? LIMIT 1""",
+                   AND evidence=? AND crashed IS ? AND crashed IS NOT NULL LIMIT 1""",
                 (f"feed-{fields['l']}", self.session, fields["f"], LIVE, server_time(fields.get("ts")))).fetchone():
             return None
         return fields
 
-    def track_forecast(self, name, fields, stages, snapshot):
+    def track_forecast(self, name, fields, occurrence_id, stages, snapshot):
         identifier = fields["l"]
         if name == "OnStage":
-            stages.setdefault(identifier, snapshot)
+            stages.setdefault(occurrence_id, (identifier, snapshot))
         elif name in ("OnStart", "OnCrash"):
-            self.last_started_round = max(self.last_started_round, identifier)
-            key = f"feed-{identifier}"
-            if name == "OnStart":
-                self.db.execute(
-                    "UPDATE round_forecasts SET start_seen=1, started=COALESCE(started,?) WHERE round_id=?",
-                    (server_time(fields.get("ts")), key),
-                )
-            elif "f" in fields:
-                self.db.execute(
-                    "UPDATE round_forecasts SET actual=COALESCE(actual,?) WHERE round_id=?",
-                    (fields["f"], key),
-                )
+            stages.pop(occurrence_id, None)
 
-    def forecast_round(self, identifier, feed_features):
-        if identifier <= self.last_started_round:
-            return
+    def forecast_round(self, occurrence_id, identifier, feed_features):
         key = f"feed-{identifier}"
-        exists = self.db.execute(
-            """SELECT 1 FROM round_forecasts WHERE round_id=?
-               UNION ALL SELECT 1 FROM rounds WHERE round_id=?
-               AND (started IS NOT NULL OR multiplier IS NOT NULL) LIMIT 1""",
-            (key, key),
-        ).fetchone()
-        if exists:
+        row = self.db.execute("SELECT * FROM round_occurrences WHERE id=?", (occurrence_id,)).fetchone()
+        if row["quarantined"] or row["start_message"] is not None or row["score"] is not None:
+            return
+        prediction_id = occurrences.digest(["legacy-feed", occurrence_id])
+        if self.db.execute("SELECT 1 FROM predictions WHERE id=?", (prediction_id,)).fetchone():
             return
         threshold = self.forecast_threshold()
         receipt = {}
+        cutoff = utc()
         try:
             result = forecast_for_db(
                 self.db, threshold, self.archive, before_round=identifier, feed_features=feed_features,
-                fit_receipt=receipt,
+                fit_receipt=receipt, cutoff=cutoff,
             )
         except (OSError, ValueError) as exc:
             self.status(f"Pre-round forecast unavailable ({type(exc).__name__}).")
@@ -380,8 +430,20 @@ class TabCapture:
         if "status" in result:
             return
         created = utc()
-        receipt.update(session_id=self.session, round_id=key)
-        insert_run(self.db, legacy_fit_id(self.session, key), created, receipt,
+        if microseconds(created) < microseconds(cutoff):
+            return
+        occurrences.save_prediction(
+            self.db, prediction_id, occurrence_id, created, cutoff, "legacy-feed", "Legacy feed",
+            LEGACY_FEED_VERSION, json.dumps({k: result.get(k) for k in
+                ("method", "multiplier_method", "context_probability_model", "streak_probability_used",
+                 "log_chart_probability_used")}, sort_keys=True),
+            occurrences.digest([receipt["fitted_inputs"], feed_features]),
+            {k: result.get(k) for k in ("threshold", "probability", "estimated_multiplier", "over_five_probability")})
+        receipt.update(session_id=self.session, round_id=key, prediction_id=prediction_id, occurrence_id=occurrence_id)
+        compatibility_id = legacy_fit_id(self.session, key)
+        if self.db.execute("SELECT 1 FROM research_runs WHERE id=?", (compatibility_id,)).fetchone():
+            compatibility_id = prediction_id
+        insert_run(self.db, compatibility_id, created, receipt,
                    {"threshold": threshold, "over_five_threshold": 5, "point_group_threshold": 2,
                     "bootstrap_seed": 42, "public_feed_snapshot": feed_features}, LEGACY_FEED_VERSION)
         self.db.execute(
@@ -389,7 +451,7 @@ class TabCapture:
                probability,method,trained_rounds,estimated_multiplier,baseline_multiplier,multiplier_method,
                over_five_probability,over_five_baseline,streak_pattern,streak_probability_used,
                log_chart_pattern,log_chart_probability_used,context_probability_model,feed_context)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id,round_id) DO NOTHING""",
             (self.session, key, created, threshold, result["probability"],
              result["method"], result["unique_completed_rounds"], result["estimated_multiplier"],
              result["baseline_multiplier"], result["multiplier_method"], result["over_five_probability"],
@@ -398,8 +460,8 @@ class TabCapture:
              json.dumps(feed_features) if feed_features else None),
         )
         self.status(
-            f'Forecast recorded for round {identifier} · '
-            f'estimated {result["estimated_multiplier"]:.2f}x' 
+            f'Estimate recorded for round {identifier} · {result["multiplier_method"]} · '
+            f'{result["estimated_multiplier"]:.2f}x · timing awaiting verification'
         )
 
 
@@ -464,6 +526,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             payload = json.loads(raw)
             if self.path == "/start":
                 result = server.begin(client, stream, payload)
+                if result == 204 and server.versioned:
+                    command = ("", "delivery-v2")
             elif self.path == "/waiting":
                 result = server.waiting(payload)
             elif server.capture.session is None or stream != server.stream:
@@ -471,17 +535,32 @@ class RelayHandler(BaseHTTPRequestHandler):
                     server.trace("obsolete_stop_ignored", attempt=None, stream=stream)
                 result = 409
             elif self.path == "/events":
-                result = server.capture.batch(payload)
+                if isinstance(payload, list) and server.versioned:
+                    return self.reply(400, proof=proof)
+                result = server.capture.batch(payload, stream=stream)
                 if result == 204:
-                    if server.controls:
-                        command = server.controls.exchange(client, game, ack)
-                    server.contact("connected", "Chrome capture heartbeat verified.", tab="eligible",
-                                   attachment="attached", heartbeat=True, reason="heartbeat_verified")
+                    if server.recovery_only:
+                        server.contact("reconnecting", "Reconciling buffered Chrome observations.",
+                                       tab="searching", attachment="detached", reason="delivery_replay")
+                    else:
+                        if server.controls:
+                            command = server.controls.exchange(client, game, ack)
+                        gap = capture_delivery.gap_active(server.capture.db, server.capture.session, stream)
+                        if gap and command is None:
+                            command = ("", "delivery-incomplete")
+                        server.contact("incomplete" if gap else "connected",
+                                       "Chrome connected. Capture has unresolved delivery gaps." if gap else
+                                       "Chrome capture heartbeat verified.", tab="eligible",
+                                       attachment="attached", heartbeat=True, reason="heartbeat_verified")
             elif self.path == "/history":
                 result = server.capture.history(payload)
             elif self.path == "/chart":
                 result = server.capture.chart(payload)
             else:
+                if server.versioned and isinstance(payload, dict) and "delivery" in payload:
+                    result = server.capture.batch(payload["delivery"], stream=stream)
+                    if result != 204:
+                        return self.reply(result, proof=proof)
                 sequences = payload.get("sequences") if isinstance(payload, dict) else None
                 gap = isinstance(payload, dict) and payload.get("interrupted") is True
                 reason = payload.get("reason") if isinstance(payload, dict) else None
@@ -586,13 +665,38 @@ class LocalRelay(HTTPServer):
     def begin(self, client, stream, payload):
         if not isinstance(payload, dict) or game_url(payload.get("url")) is None:
             return 400
+        versioned = payload.get("deliveryVersion") == 2
+        recovery_only = versioned and payload.get("recoveryOnly") is True
         if self.capture.session is not None:
             if self.stream == stream:
+                if recovery_only and self.versioned and not self.recovery_only:
+                    self.recovery_only = True
+                    self.capture.batch([{"kind": "gap"}])
+                    self.contact("reconnecting", "Reconciling buffered Chrome observations.",
+                                 tab="searching", attachment="detached", reason="delivery_replay")
                 return 204
             self.trace("different_stream_held", attempt=self.attempt(payload), stream=stream)
             return 409
-        result = self.capture.begin(payload["url"])
+        db = self.capture.db
+        previous = db.execute("SELECT * FROM relay_streams WHERE stream=?", (stream,)).fetchone() if versioned else None
+        if previous and previous["client"] != client:
+            return 409
+        if previous:
+            session = previous["session_id"]
+            with db:
+                db.execute("UPDATE capture_sessions SET ended=NULL,status='observing' WHERE id=?", (session,))
+            self.capture.session = session
+            self.capture.last_seen = monotonic()
+            result = 204
+        else:
+            result = self.capture.begin(payload["url"])
         if result == 204:
+            if versioned and previous is None:
+                with db:
+                    db.execute("INSERT INTO relay_streams(stream,client,session_id) VALUES(?,?,?)",
+                               (stream, client, self.capture.session))
+            self.versioned = versioned
+            self.recovery_only = recovery_only
             try:
                 self.pairing.save(session=self.capture.session, auto=True)
             except (ValueError, OSError):
@@ -602,10 +706,14 @@ class LocalRelay(HTTPServer):
             self.capture.compare_previous_rounds = True
             if payload.get("interrupted") is True:
                 self.capture.batch([{"kind": "gap"}])
-            if self.controls:
+            if self.controls and not self.recovery_only:
                 self.controls.paired(client, supports_recovery=True, show_window=payload.get("interrupted") is not True)
-            self.contact("reconnecting", "Crash tab registered. Waiting for the first capture heartbeat.",
-                         tab="eligible", attachment="attaching", reason="tab_registered", attempt=self.attempt(payload))
+            if self.recovery_only:
+                self.contact("reconnecting", "Reconciling buffered Chrome observations.",
+                             tab="searching", attachment="detached", reason="delivery_replay")
+            else:
+                self.contact("reconnecting", "Crash tab registered. Waiting for the first capture heartbeat.",
+                             tab="eligible", attachment="attaching", reason="tab_registered", attempt=self.attempt(payload))
         return result
 
     def finish(self, sequences=None, *, gap=False, client=""):
@@ -630,6 +738,7 @@ class LocalRelay(HTTPServer):
                                     WHERE id=? AND ended IS NULL AND source='live'""", (now, session))
             if updated.rowcount:
                 db.execute("UPDATE connections SET closed=? WHERE session_id=? AND closed IS NULL", (now, session))
+                capture_delivery.interrupted(db, session, now, "desktop restarted during capture")
                 log_application_error(db, now, "Chrome observation interrupted; collection continuity unknown", session=session)
         self.pairing.save(session=None)
 
@@ -650,6 +759,8 @@ def serve_tab(path, stop, status, pairing, *, forecast_threshold=None, archive=N
                                     rounds_changed=rounds_changed)
         server.pairing = BrowserPairing(store, server.server_port, pairing)
         server.stream = None
+        server.versioned = False
+        server.recovery_only = False
         server.diagnostic_path = diagnostic_path
         server.correlation_id = uuid4().hex
         server.trace_attempt = None

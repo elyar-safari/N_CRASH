@@ -1,7 +1,6 @@
 """Historical formulas and immutable estimates for observed round identifiers."""
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -9,7 +8,8 @@ import json
 from math import exp, fsum, log
 from statistics import median
 
-from .feed_rounds import STAGE_RECEIPT, STAGE_WINDOW_US
+from .feed_rounds import STAGE_WINDOW_US
+from . import occurrences
 from .high_threshold import VERSION as HIGH_VERSION, is_high, live_probability
 from .istanbul import ISTANBUL, istanbul
 from .formula_performance import (DEFAULT_PERFORMANCE_WINDOW, PERFORMANCE_LIMIT, PERFORMANCE_WINDOWS,
@@ -40,23 +40,16 @@ METHODS = {
               "Median of prior-date rounds near the Istanbul time of calculation, using the narrowest supported window"),
 }
 
-LATEST_STAGE = f"""
-    SELECT s.round_id,s.observed,s.session_id FROM round_stages s
-    JOIN capture_sessions c ON c.id=s.session_id
-    WHERE c.source='live' AND c.ended IS NULL AND s.observed BETWEEN ? AND ? AND {STAGE_RECEIPT}
-    ORDER BY s.observed DESC,s.message_id DESC LIMIT 1
-"""
-ROUND_KNOWN = """
-    SELECT 1 FROM rounds r JOIN capture_sessions c ON c.id=r.session_id
-    WHERE c.source='live' AND r.round_id=? AND
-          (r.started IS NOT NULL OR r.crashed IS NOT NULL OR r.multiplier IS NOT NULL)
-"""
-PHASE_KNOWN = """
-    SELECT 1 FROM raw_messages m CROSS JOIN parsed_events p ON p.message_id=m.id
-    WHERE m.observed>=? AND m.direction='incoming' AND p.protocol='signalr-json'
-      AND p.target IN ('OnStart','OnCrash') AND CASE WHEN json_valid(p.body)
-      THEN json_extract(p.body,'$.arguments[0].l')=? END
-    LIMIT 1
+LATEST_STAGE = """
+    SELECT o.provider_id AS round_id,o.stage_received AS observed,o.session_id,o.id AS occurrence_id,
+           o.stage_message,o.start_message,o.score
+    FROM round_occurrences o JOIN capture_sessions c ON c.id=o.session_id
+    WHERE c.source='live' AND c.ended IS NULL AND o.stage_received BETWEEN ? AND ?
+      AND o.quarantined=0
+      AND NOT EXISTS(SELECT 1 FROM parsed_events p WHERE p.message_id=o.stage_message AND p.target!='OnStage'
+          AND p.target IN ('OnStart','OnCrash') AND json_valid(p.body)
+          AND o.provider_id='feed-' || json_extract(p.body,'$.arguments[0].l'))
+    ORDER BY o.stage_received DESC,o.stage_message DESC LIMIT 1
 """
 
 
@@ -117,14 +110,14 @@ class ClockHistory:
         for center in (second - DAY_SECONDS, second, second + DAY_SECONDS):
             low = bisect_left(self.seconds, center - radius)
             high = bisect_right(self.seconds, center + radius)
-            matches.extend((day, row) for _, day, row in self.entries[low:high] if row.available <= now)
+            matches.extend((day, row) for _, day, row in self.entries[low:high] if row.start <= row.crash <= row.available < now)
         return matches
 
     def same_minute(self, local, now):
         start = clock_second(local) - local.second
         first = bisect_left(self.seconds, start)
         stop = bisect_left(self.seconds, start + 60)
-        return [row for _, _, row in self.entries[first:stop] if row.available <= now]
+        return [row for _, _, row in self.entries[first:stop] if row.start <= row.crash <= row.available < now]
 
 
 def clock_second(local):
@@ -133,6 +126,10 @@ def clock_second(local):
 
 def forecast_key(round_id):
     return sha256(f"{VERSION}/{round_id}".encode()).hexdigest()
+
+
+def known_round(stage):
+    return stage["start_message"] is not None or stage["score"] is not None
 
 
 def clock_observations(matches):
@@ -160,7 +157,7 @@ def freeze(db, stage, history, forecast, cutoff, hour, clock_context, clock_matc
            high_forecast=None):
     """Lock one estimate per feed round while the result and start are unknown."""
     round_id = stage["round_id"]
-    identifier = forecast_key(round_id)
+    identifier = forecast_key(stage["occurrence_id"])
     if db.execute("SELECT 1 FROM research_runs WHERE id=?", (identifier,)).fetchone():
         return
     with db:
@@ -169,16 +166,15 @@ def freeze(db, stage, history, forecast, cutoff, hour, clock_context, clock_matc
         now = microseconds(created)
         if not cutoff < now or not 0 <= now - microseconds(stage["observed"]) <= STAGE_WINDOW_US:
             return
-        if (db.execute(ROUND_KNOWN, (round_id,)).fetchone() or db.execute(
-                PHASE_KNOWN, (utc_text(now - 120_000_000), int(round_id.removeprefix("feed-")))).fetchone() or
-                db.execute("SELECT 1 FROM research_runs WHERE id=?", (identifier,)).fetchone()):
+        if known_round(stage) or db.execute("SELECT 1 FROM predictions WHERE id=?", (identifier,)).fetchone():
             return
         current = db.execute(LATEST_STAGE, (utc_text(now - STAGE_WINDOW_US), created)).fetchone()
         if current != stage:
             return
         result = {
             "dataset": {"sha256": fingerprint(history), "cutoff": utc_text(cutoff), "rounds": len(history)},
-            "round_id": round_id, "stage_received": stage["observed"], "istanbul_hour": hour,
+            "round_id": round_id, "occurrence_id": stage["occurrence_id"], "session_id": stage["session_id"],
+            "stage_received": stage["observed"], "istanbul_hour": hour,
             "formulas": forecast,
             "clock_context": dict(clock_context, sha256=fingerprint(sorted(clock_matches, key=lambda row: row.start))),
             "clock_matches": clock_observations(clock_matches),
@@ -202,49 +198,25 @@ def freeze(db, stage, history, forecast, cutoff, hour, clock_context, clock_matc
             return
         settings = {"history": HISTORY, "recent": RECENT, "minimum": MINIMUM, "methods": METHODS,
                     "clock_days": CLOCK_DAYS, "clock_min_dates": CLOCK_MIN_DATES, "clock_windows": CLOCK_WINDOWS}
+        selected = (automatic_formula or {}).get("key")
+        result["selection_reason"] = (f"Auto selected {selected} from comparable saved results." if selected else
+                                      "Auto has no comparable scored history for a selection.")
+        result["model_versions"] = {key: (row.get("formula_version") or row.get("version") or VERSION)
+                                    for key, row in forecast.items()}
+        occurrences.save_prediction(
+            db, identifier, stage["occurrence_id"], published, utc_text(cutoff), "formula", "Formula Forecast",
+            VERSION, json.dumps({"automatic": selected, "formulas": result["model_versions"]}, sort_keys=True),
+            occurrences.digest([result["dataset"]["sha256"], result["clock_context"]["sha256"],
+                (clock_formula or {}).get("sha256"), model_context, stage["stage_message"], hour, settings,
+                high_forecast, [selected, automatic_window]]),
+            {key: row.get("value") for key, row in forecast.items()} | {
+                "high_probability": (high_forecast or {}).get("probability")})
         insert_run(db, identifier, published, result, settings, VERSION)
-        return True
+        return microseconds(published)
 
 
-def live_round_states(db, round_ids):
-    by_round = defaultdict(list)
-    for row in db.execute("""SELECT r.round_id,r.started,r.multiplier
-                            FROM json_each(?) ids
-                            JOIN rounds r ON r.round_id=ids.value
-                            JOIN capture_sessions s ON s.id=r.session_id WHERE s.source='live'""",
-                          (json.dumps(list(round_ids)),)):
-        by_round[row["round_id"]].append(row)
-    return by_round
-
-
-def known_starts(states):
-    return {microseconds(row["started"]) for row in states if row["started"]}
-
-
-def annotate(record, actual, states, now):
-    created = microseconds(record["created"])
-    starts = known_starts(states)
-    reported = any(row["multiplier"] is not None for row in states)
-    record["actual"] = actual.multiplier if actual else None
-    if len(starts) == 1:
-        started = next(iter(starts))
-        if started > now:
-            record["status"] = "Timing or result unverified"
-            return record
-        record["lead_seconds"] = (started - created) / 1_000_000
-        if created >= started:
-            record["status"] = "Late · excluded"
-            return record
-        if actual and actual.start == started and actual.available <= now:
-            record["status"] = "Scored · pre-start"
-            return record
-        if not reported and now - started <= 120_000_000:
-            record["status"] = "Awaiting result · pre-start"
-            return record
-    elif not starts and not reported and now - created <= STAGE_WINDOW_US:
-        record["status"] = "Awaiting verified start"
-        return record
-    record["status"] = "Timing or result unverified"
+def annotate(db, record, now):
+    record.update(occurrences.verdict(db, record["id"], now))
     return record
 
 
@@ -257,9 +229,6 @@ class FormulaForecast:
         self.latest_available = 0
         self.filtered = False
         self.clock_history = ClockHistory()
-        self.clock_archive_date = None
-        self.clock_archive = {}
-        self.clock_predictions = {}
         self.models = LiveModels(path)
         self.last_record = None
         self.records = ()
@@ -274,42 +243,27 @@ class FormulaForecast:
     def close(self):
         self.models.close()
 
-    def clock_scores(self, db, rounds):
-        scores = []
-        for match in clock_observations(rounds):
-            identifier = match["round_id"]
-            if identifier not in self.clock_archive:
-                scores.append(dict(match, predictions={}))
-                continue
-            key = identifier, match["started"]
-            if key not in self.clock_predictions:
-                row = db.execute("SELECT * FROM research_runs WHERE id=? AND created<?",
-                                 (forecast_key(identifier), match["started"])).fetchone()
-                try:
-                    saved = decode_run(row) if row is not None else None
-                except ValueError:
-                    saved = None
-                valid = (saved and saved.get("round_id") == identifier
-                         and microseconds(saved["created"]) < microseconds(match["started"]))
-                self.clock_predictions[key] = {
-                    name: formula["value"] for name, formula in saved["formulas"].items()
-                    if valid_point(formula.get("value"))
-                } if valid else {}
-            scores.append(dict(match, predictions=self.clock_predictions[key]))
-        return tuple(scores)
+    def clock_scores(self, db, rounds, now):
+        results = []
+        for observed in sorted(rounds, key=lambda row: (row.start, row.identifier), reverse=True):
+            match = clock_observations((observed,))[0]
+            records = db.execute("""SELECT r.* FROM round_occurrences o
+                JOIN predictions p ON p.occurrence_id=o.id AND p.family='formula'
+                JOIN prediction_scores s ON s.prediction_id=p.id JOIN research_runs r ON r.id=p.id
+                WHERE o.session_id=? AND o.provider_id=? AND o.start_ms*1000=? AND o.crash_ms*1000=?
+                    AND s.actual=? AND o.quarantined=0 AND o.duplicate_of IS NULL AND s.scored<=? LIMIT 2""",
+                                 (observed.session, observed.identifier, observed.start, observed.crash,
+                                  observed.multiplier, utc_text(now))).fetchall()
+            try:
+                saved = decode_run(records[0]) if len(records) == 1 else None
+            except ValueError:
+                saved = None
+            values = {name: row["value"] for name, row in saved["formulas"].items()
+                      if valid_point(row.get("value"))} if saved else {}
+            results.append(dict(match, predictions=values))
+        return tuple(results)
 
-    def refresh_clock_archive(self, db, local):
-        if self.clock_archive_date != local.date():
-            midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-            earliest = midnight - timedelta(days=CLOCK_DAYS, microseconds=STAGE_WINDOW_US)
-            self.clock_archive = {row["round_id"] for row in db.execute(
-                """SELECT json_extract(output, '$.round_id') AS round_id FROM research_runs
-                   WHERE model_version=? AND created>=? AND created<? AND json_valid(output)""",
-                (VERSION, utc_text(microseconds(earliest.isoformat())), utc_text(microseconds(midnight.isoformat()))))}
-            self.clock_predictions.clear()
-            self.clock_archive_date = local.date()
-
-    def observed_forecasts(self, db, rows, now):
+    def observed_forecasts(self, db, now):
         last = db.execute("SELECT id,digest FROM research_runs WHERE model_version=? ORDER BY rowid DESC LIMIT 1",
                           (VERSION,)).fetchone()
         if last != self.last_record:
@@ -329,14 +283,14 @@ class FormulaForecast:
             self.last_record = last
         if not self.records:
             return []
-        by_round = live_round_states(db, (run["round_id"] for run in self.records))
-        return [annotate(dict(run), rows.get(run["round_id"]), by_round[run["round_id"]], now) for run in self.records]
+        return [annotate(db, dict(run), now) for run in self.records]
 
-    def comparison_totals(self, db, rows, now):
-        end = db.execute("SELECT COALESCE(MAX(rowid),0) FROM research_runs").fetchone()[0]
+    def comparison_totals(self, db, now):
+        end = db.execute("SELECT coalesce(max(rowid),0) FROM research_runs").fetchone()[0]
         if end > self.pair_watermark:
             for row in db.execute("""SELECT * FROM research_runs
                 WHERE rowid>? AND rowid<=? AND model_version=? AND json_valid(output)
+                  AND json_type(output,'$.occurrence_id')='text'
                   AND json_type(output,'$.clock_formula.key')='text'
                   AND json_type(output,'$.automatic_formula.key')='text'""",
                                   (self.pair_watermark, end, VERSION)):
@@ -344,24 +298,23 @@ class FormulaForecast:
                     run = decode_run(row)
                 except ValueError:
                     continue
-                identifier = run["round_id"]
                 formulas = run["formulas"]
                 clock_value = formulas.get(run["clock_formula"]["key"], {}).get("value")
                 live_value = formulas.get(run["automatic_formula"]["key"], {}).get("value")
-                if run["id"] == forecast_key(identifier) and valid_point(clock_value) and valid_point(live_value):
-                    self.saved_pairs[identifier] = (microseconds(run["created"]), clock_value, live_value)
+                if run["id"] == forecast_key(run["occurrence_id"]) and valid_point(clock_value) and valid_point(live_value):
+                    self.saved_pairs[run["id"]] = clock_value, live_value
             self.pair_watermark = end
-        complete = {identifier: actual for identifier in self.saved_pairs if (actual := rows.get(identifier))
-                    and self.saved_pairs[identifier][0] < actual.start <= actual.available <= now}
         totals = {"istanbul": 0, "auto": 0, "ties": 0}
-        if complete:
-            states = live_round_states(db, complete)
-            for identifier, actual in complete.items():
-                if known_starts(states[identifier]) == {actual.start}:
-                    _, clock_value, live_value = self.saved_pairs[identifier]
-                    _, _, winner = compare_forecast_pair(clock_value, live_value, actual.multiplier, scored=True)
-                    if winner is not None:
-                        totals[winner] += 1
+        for score in db.execute("""SELECT s.prediction_id,s.actual FROM prediction_scores s
+            JOIN predictions p ON p.id=s.prediction_id AND p.family='formula'
+            JOIN round_occurrences o ON o.id=p.occurrence_id AND o.quarantined=0
+            AND o.duplicate_of IS NULL WHERE s.scored<=?""",
+                                (utc_text(now),)):
+            pair = self.saved_pairs.get(score["prediction_id"])
+            if pair:
+                _, _, winner = compare_forecast_pair(*pair, score["actual"], scored=True)
+                if winner is not None:
+                    totals[winner] += 1
         return totals
 
     def refresh_high_trial(self, db):
@@ -380,9 +333,9 @@ class FormulaForecast:
     def snapshot(self, rows, order, revision, now, *, active, clock=utc):
         local = istanbul(utc_text(now))
         hour = local.hour
-        if self.key != (revision, hour) or self.filtered or self.latest_available > now:
+        if self.key != (revision, hour) or self.filtered or self.latest_available >= now:
             sample = tuple(rows[key] for _, key in order[-HISTORY:])
-            self.history = tuple(row for row in sample if row.available <= now)
+            self.history = tuple(row for row in sample if row.start <= row.crash <= row.available < now)
             self.filtered = len(self.history) != len(sample)
             self.latest_available = max((row.available for row in self.history), default=0)
             self.preview = calculate(self.history, hour)
@@ -403,7 +356,7 @@ class FormulaForecast:
                 waiting[CONSENSUS] = {"name": "Library median consensus", "value": None, "n": None,
                                       "ready": any(model.get("ready", True) for model in waiting.values()),
                                       "reason": "Waiting for the next announced round."}
-            runs = self.observed_forecasts(db, rows, now)
+            runs = self.observed_forecasts(db, now)
             names = {key: description[0] for key, description in METHODS.items()}
             names.update({key: row["name"] for key, row in waiting.items()})
             performance_key = (VERSION, self.last_record,
@@ -416,8 +369,8 @@ class FormulaForecast:
                 stage = db.execute(LATEST_STAGE, (utc_text(now - STAGE_WINDOW_US), utc_text(now))).fetchone()
                 if stage and (len(self.history) >= MINIMUM or valid_point(minute_model["value"])):
                     target = stage["round_id"]
-                    exists = db.execute("SELECT 1 FROM research_runs WHERE id=?", (forecast_key(target),)).fetchone()
-                    if not exists and not db.execute(ROUND_KNOWN, (target,)).fetchone():
+                    exists = db.execute("SELECT 1 FROM research_runs WHERE id=?", (forecast_key(stage["occurrence_id"]),)).fetchone()
+                    if not exists and not known_round(stage):
                         announcement = (target, microseconds(stage["observed"]))
                         estimates, context = self.models.estimate(rows, order, now, stage["session_id"], announcement)
                         forecasts = {**preview, **estimates}
@@ -435,21 +388,21 @@ class FormulaForecast:
                                          microseconds(approved["created"]) >= announcement[1]):
                             approved = None
                         high_forecast = live_probability(self.history, announcement[1], stage["session_id"], approved)
-                        if freeze(db, stage, self.history, forecasts, now, hour, clock_context,
-                                  clock_matches, clock, model_context=context, automatic_formula=automatic,
-                                  automatic_window=automatic_window, clock_formula=clock_choice,
-                                  high_forecast=high_forecast):
-                            runs = self.observed_forecasts(db, rows, now)
+                        published = freeze(db, stage, self.history, forecasts, now, hour, clock_context,
+                                           clock_matches, clock, model_context=context, automatic_formula=automatic,
+                                           automatic_window=automatic_window, clock_formula=clock_choice,
+                                           high_forecast=high_forecast)
+                        if published is not None:
+                            runs = self.observed_forecasts(db, published)
             current = runs[0] if active and runs and runs[0]["id"] == self.last_record["id"] and runs[0]["status"] in (
                 "Awaiting verified start", "Awaiting result · pre-start") else None
-            if current and stage and current["round_id"] != stage["round_id"]:
+            if current and (not stage or current.get("occurrence_id") != stage["occurrence_id"]):
                 current = None
             if current and self.history and self.history[-1].start > microseconds(current["created"]):
                 current = None
             preview.update(waiting)
-            self.refresh_clock_archive(db, local)
-            earlier_scores = self.clock_scores(db, minute_matches)
-            totals = self.comparison_totals(db, rows, now)
+            earlier_scores = self.clock_scores(db, minute_matches, now)
+            totals = self.comparison_totals(db, now)
         if current:
             ranking, _, _ = live_formula_ranking(runs, current["formulas"], allow_wider=False)
             automatic, automatic_window = current.get("automatic_formula"), current.get("automatic_window")
@@ -466,14 +419,19 @@ class FormulaForecast:
         if self.invalid_records:
             model_status += (f" Skipped {self.invalid_records:,} invalid forecast "
                              f"{'record' if self.invalid_records == 1 else 'records'} in recent history.")
+        bound = {run["round_id"]: run for run in runs
+                 if run["status"] == "Scored · pre-start"
+                 and (actual := rows.get(run["round_id"])) is not None
+                 and actual.session == run.get("session_id") and actual.start == run["verified_start_us"]
+                 and actual.multiplier == run["actual"]}
         return {"preview": preview, "automatic_formula": automatic, "automatic_window": automatic_window,
                 "automatic_ranking": ranking,
                 "high_latest": high_latest, "high_review": high_review,
                 "clock_context": clock_context, "current": current, "history": runs[:30], "hour": hour, "active": active,
                 "comparison_totals": totals,
                 "earlier_clock_scores": earlier_scores,
-                "round_forecasts": {run["round_id"]: run["formulas"] for run in runs
-                                    if run["status"] == "Scored · pre-start"},
+                "round_forecasts": {key: run["formulas"] for key, run in bound.items()},
+                "bound_forecasts": bound,
                 "actual_rounds": self.history[-PERFORMANCE_LIMIT:],
                 "model_status": model_status,
                 "performance": self.performance[DEFAULT_PERFORMANCE_WINDOW], "performance_windows": self.performance}

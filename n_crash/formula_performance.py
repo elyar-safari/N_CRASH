@@ -36,12 +36,17 @@ class RoundComparisonPoint(NamedTuple):
     round_id: str
     estimate: float | None
     actual: float
+    occurrence: tuple | None = None
 
 
 def chart_rounds(actual_rounds, predictions):
     """Match saved estimates to the actual timeline without filling any gaps."""
-    by_round = {point.round_id: point.estimate for point in predictions}
-    return [RoundComparisonPoint(round_id, by_round.get(round_id), actual) for round_id, actual in actual_rounds]
+    by_round = {(point.round_id, point.occurrence): point.estimate for point in predictions}
+    results = []
+    for round_id, actual, *binding in actual_rounds:
+        occurrence = binding[0] if binding else None
+        results.append(RoundComparisonPoint(round_id, by_round.get((round_id, occurrence)), actual, occurrence))
+    return results
 
 
 def upcoming_formula_keys(forecasts, *, preview):
@@ -99,7 +104,10 @@ def compare_recent_forecasts(history, names, *, limit=PERFORMANCE_LIMIT, eligibl
         baseline = forecasts.get("historical", {}).get("value")
         if run["status"] != "Scored · pre-start" or not valid_point(actual) or not valid_point(baseline):
             continue
-        identifier = run["round_id"]
+        identifier = run.get("occurrence_id") or run["round_id"]
+        binding = (run["session_id"], run["verified_start_us"]) if run.get("occurrence_id") else None
+        if identifier in reference:
+            continue
         reference[identifier] = abs(actual - baseline)
         for key, formula in forecasts.items():
             if eligible_keys is not None and key not in eligible_keys:
@@ -110,7 +118,7 @@ def compare_recent_forecasts(history, names, *, limit=PERFORMANCE_LIMIT, eligibl
             estimate = formula.get("value")
             if valid_point(estimate):
                 points[identifier] = abs(actual - estimate)
-                matches.append(RoundComparisonPoint(identifier, estimate, actual))
+                matches.append(RoundComparisonPoint(run["round_id"], estimate, actual, binding))
         if len(reference) >= limit:
             break
 

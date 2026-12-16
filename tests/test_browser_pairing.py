@@ -144,7 +144,7 @@ def test_heartbeat_timeout_and_resumption_records_a_collection_gap(tmp_path, mon
         wait_for(lambda: controls.connection_status()[0] == "reconnecting")
         assert browser.post("/start", {"url": TARGET, "interrupted": True}) == 204
         deliver_round(browser)
-        assert controls.connection_status()[0] == "connected"
+        assert controls.connection_status()[0] == "incomplete"
     with closing(connect(path)) as db:
         assert db.execute("SELECT count(*) FROM rounds WHERE round_id='feed-42'").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM capture_sessions").fetchone()[0] == 2
@@ -229,7 +229,7 @@ def test_authenticated_tab_discovery_and_delayed_registration_do_not_change_pair
         assert timed_out.session is None and timed_out.last_heartbeat == link.last_heartbeat
         assert browser.post("/start", {"url": TARGET, "interrupted": True, "attempt": 3}) == 204
         deliver_round(browser)
-        assert controls.ui_snapshot()[1].state == "connected"
+        assert controls.ui_snapshot()[1].state == "incomplete"
         assert ready.empty()
 
     raw = diagnostics.read_text(encoding="utf-8")

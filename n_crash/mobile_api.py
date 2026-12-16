@@ -255,7 +255,7 @@ def create_app(database: Path, state: Path, web: Path, origins: tuple[str, ...],
                      basis: Literal["completion", "start"] = "completion",
                      limit: int = Query(30, ge=1, le=100), order: Literal["newest", "oldest"] = "newest",
                      q: str = Query("", max_length=128), after: int | None = Query(None, ge=-MAX_CURSOR, le=MAX_CURSOR),
-                     tie: int | None = Query(None, ge=1, le=MAX_CURSOR)):
+                     tie: int | None = Query(None, ge=-MAX_CURSOR, le=MAX_CURSOR)):
         if (after is None) != (tie is None):
             raise HTTPException(422, "Both Daily Scores cursor fields are required.")
         if window and any(value is not None for value in (day, start, end)):

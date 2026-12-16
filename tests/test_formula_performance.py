@@ -33,7 +33,7 @@ def test_rank_uses_same_rounds_and_requires_coverage():
     assert rows["rolling"]["paired_gain"] == pytest.approx(.4)
     assert rows["historical"]["rank"] == rows["weighted"]["rank"] == 2
     assert rows["sparse"]["n"] == 8 and rows["sparse"]["rank"] is None
-    assert result["pairs"]["rolling"][0] == ("feed-0", 2.4, 2.5)
+    assert result["pairs"]["rolling"][0] == ("feed-0", 2.4, 2.5, None)
     assert all(point.round_id != "late" for point in result["pairs"]["historical"])
 
 
@@ -176,6 +176,7 @@ def test_actual_timeline_updates_and_leaves_missing_formula_points_unconnected(m
 
     _app = QApplication.instance() or QApplication([])
     scored = [{"round_id": f"feed-{i}", "status": "Scored · pre-start", "actual": float(i+1),
+               "occurrence_id": f"occurrence-{i}", "session_id": 0, "verified_start_us": i,
                "formulas": {"historical": {"value": 2.}, "rolling": {"value": 2.5}}} for i in (3, 1)]
     score = compare_recent_forecasts(scored, NAMES)
     recent = tuple(Round(f"feed-{i}", i, i, i, float(i+1)) for i in (1, 2, 3))

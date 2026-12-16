@@ -121,7 +121,7 @@ def test_relay_records_arrival_timing_once_per_message(tmp_path):
         assert rows[1]["browser_monotonic_ns"] is None and rows[1]["relay_delay_ms"] is None
 
 
-def test_forecast_is_saved_on_stage_and_skips_round_started_in_same_batch(tmp_path):
+def test_forecast_is_saved_on_stage_and_skips_round_started_in_same_batch(tmp_path, monkeypatch):
     from datetime import datetime, timezone
     from hashlib import sha256
     from n_crash.forecast_records import read_forecast_records
@@ -129,6 +129,16 @@ def test_forecast_is_saved_on_stage_and_skips_round_started_in_same_batch(tmp_pa
     from n_crash.research import read_run
     from n_crash.tab_capture import TabCapture
 
+    from n_crash import tab_capture
+    from n_crash.research_data import microseconds, utc_text
+
+    clock = microseconds(datetime.now(timezone.utc).isoformat())
+    def tick():
+        nonlocal clock
+        clock += 1
+        return utc_text(clock)
+
+    monkeypatch.setattr(tab_capture, "utc", tick)
     path = tmp_path / "staged-forecast.sqlite3"
     initialize(path)
     with closing(connect(path)) as db:
@@ -161,11 +171,14 @@ def test_forecast_is_saved_on_stage_and_skips_round_started_in_same_batch(tmp_pa
         assert forecast["probability"] == pytest.approx(2 / 3) and not forecast["start_seen"]
         assert forecast["over_five_probability"] == forecast["over_five_baseline"] == pytest.approx(1 / 3)
         assert forecast["streak_pattern"] is None and not forecast["streak_probability_used"]
-        started = int(datetime.now(timezone.utc).timestamp() * 1000) + 3000
+        started = clock // 1000 + 3000
+        clock += 5_000_000
         assert capture.batch([message(3, "OnStart", l=11, ts=started),
                               message(4, "OnCrash", l=11, ts=started + 1000, f=2.25)]) == 204
         forecast = db.execute("SELECT * FROM round_forecasts").fetchone()
-        assert forecast["created"] < forecast["started"] and forecast["actual"] == 2.25
+        assert forecast["started"] is None and forecast["actual"] is None
+        scored = db.execute("SELECT * FROM prediction_scores").fetchone()
+        assert scored["prediction_id"] == receipt["prediction_id"] and scored["actual"] == 2.25
         assert forecast["estimated_multiplier"] == 3.0
         assert forecast["over_five_probability"] == pytest.approx(1 / 3)
         assert capture.batch([message(5, "OnStage", l=13),
@@ -173,11 +186,28 @@ def test_forecast_is_saved_on_stage_and_skips_round_started_in_same_batch(tmp_pa
         assert db.execute("SELECT count(*) FROM round_forecasts").fetchone()[0] == 1
 
 
-def test_stage_forecast_uses_only_completed_feed_activity(tmp_path):
+def use_ticking_receipt_clock(monkeypatch):
+    from datetime import datetime, timezone
+
+    from n_crash import tab_capture
+    from n_crash.research_data import microseconds, utc_text
+
+    clock = microseconds(datetime.now(timezone.utc).isoformat())
+
+    def tick():
+        nonlocal clock
+        clock += 1
+        return utc_text(clock)
+
+    monkeypatch.setattr(tab_capture, "utc", tick)
+
+
+def test_stage_forecast_uses_only_completed_feed_activity(tmp_path, monkeypatch):
     from datetime import datetime, timezone
 
     from n_crash.tab_capture import TabCapture
 
+    use_ticking_receipt_clock(monkeypatch)
     path = tmp_path / "feed-context.sqlite3"
     initialize(path)
     with closing(connect(path)) as db:
@@ -209,12 +239,13 @@ def test_stage_forecast_uses_only_completed_feed_activity(tmp_path):
         assert features["crash_to_stage"] == 9
 
 
-def test_registration_recovers_result_for_a_round_that_was_already_started(tmp_path):
+def test_registration_recovers_result_for_a_round_that_was_already_started(tmp_path, monkeypatch):
     from datetime import datetime, timezone
 
     from n_crash.feed_rounds import HISTORY, LIVE
     from n_crash.tab_capture import TabCapture
 
+    use_ticking_receipt_clock(monkeypatch)
     path = tmp_path / "recovered-round.sqlite3"
     initialize(path)
     with closing(connect(path)) as db:
@@ -239,19 +270,21 @@ def test_registration_recovers_result_for_a_round_that_was_already_started(tmp_p
         assert row["evidence"] == HISTORY and row["multiplier"] == 1.71
         assert row["started"] and row["crashed"] is None
         forecast = db.execute("SELECT * FROM round_forecasts WHERE round_id='feed-11'").fetchone()
-        assert forecast["actual"] == 1.71 and forecast["created"] < forecast["started"]
+        assert forecast["actual"] is None and forecast["started"] is None
+        assert db.execute("SELECT count(*) FROM prediction_scores").fetchone()[0] == 0
         publish(6, "OnCrash", l=11, f=1.71, ts=started + 1000)
         completed = db.execute("SELECT * FROM rounds WHERE round_id='feed-11'").fetchone()
         assert completed["evidence"] == LIVE and completed["crashed"]
 
 
-def test_preround_forecast_saves_validated_streak_using_only_earlier_rounds(tmp_path):
+def test_preround_forecast_saves_validated_streak_using_only_earlier_rounds(tmp_path, monkeypatch):
     from datetime import datetime, timedelta, timezone
 
     from n_crash.feed_rounds import LIVE, store_round_event
     from n_crash.storage import save_message
     from n_crash.tab_capture import TabCapture
 
+    use_ticking_receipt_clock(monkeypatch)
     path = tmp_path / "streak-forecast.sqlite3"
     initialize(path)
     with closing(connect(path)) as db:

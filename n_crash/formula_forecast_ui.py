@@ -424,20 +424,18 @@ class ForecastView(Qt.QWidget):
         note = ""
         if recent:
             latest = recent[-1]
+            saved = self.data.get("bound_forecasts", {}).get(latest.identifier, {})
             if self.auto_select:
-                saved = next((run for run in self.data["history"] if run["round_id"] == latest.identifier), {})
                 method = (saved.get("automatic_formula") or {}).get("key")
             actual = latest.multiplier
             when = istanbul(utc_text(latest.crash))
             self.latest_comparison.setText(f'Round {latest.identifier.removeprefix("feed-")} · {when:%H:%M:%S} Istanbul')
-            performance = self.data.get("performance_windows", {}).get(PERFORMANCE_LIMIT, self.data.get("performance")) or {}
-            match = next((point for point in performance.get("pairs", {}).get(method, ())
-                          if point.round_id == latest.identifier), None)
-            if match is None:
-                note = "No saved pre-start prediction for this formula."
-            else:
-                prediction = match.estimate
+            value = saved.get("formulas", {}).get(method, {}).get("value")
+            if valid_point(value):
+                prediction = value
                 error = abs(actual - prediction)
+            else:
+                note = "No saved pre-start prediction for this formula."
         else:
             self.latest_comparison.setText("Waiting for a verified result.")
         for widget, value in ((self.live_estimate, prediction), (self.live_actual, actual), (self.live_error, error)):
@@ -564,8 +562,15 @@ class ForecastView(Qt.QWidget):
         detail = self.method_labels.get(method, method or "Collecting comparable pre-start results")
         if wins is not None:
             detail += f' · Closest on {wins} of {choice["shared_rounds"]} recent shared rounds'
+        chosen = formulas.get(method, {})
+        if method == "historical" and chosen.get("value") is not None:
+            detail += f' · Median of {chosen["n"]:,} eligible observations'
+        elif chosen.get("reason"):
+            detail += f' · {chosen["reason"]}'
+        elif chosen.get("value") is None and method is not None:
+            detail += " · This method has insufficient eligible inputs"
         self.selection_detail.setText(detail)
-        self.selection_detail.setVisible(self.auto_select)
+        self.selection_detail.setVisible(bool(detail))
         self.render_live_scores(method)
         self.render_high_probability(current)
         if current:
@@ -624,7 +629,8 @@ class ForecastView(Qt.QWidget):
                       score_text(clock_value), score_text(live_value), score_text(actual), closer)
             self.cell(self.history, row, 0, values[0], local.isoformat(" ", timespec="seconds"))
             self.cell(self.history, row, 1, values[1])
-            self.history.item(row, 1).setData(QtCore.Qt.ItemDataRole.UserRole, run["round_id"])
+            identity = run.get("id") or (run["round_id"], run["created"])
+            self.history.item(row, 1).setData(QtCore.Qt.ItemDataRole.UserRole, identity)
             for column, key, error in ((2, clock_method, clock_error), (3, live_method, live_error)):
                 detail = self.method_labels.get(key, key)
                 if detail and error is not None:
@@ -632,7 +638,7 @@ class ForecastView(Qt.QWidget):
                 self.cell(self.history, row, column, values[column], detail)
             self.cell(self.history, row, 4, values[4], run["status"])
             self.cell(self.history, row, 5, closer, run["status"] if closer == "—" else None)
-            if run["round_id"] == selected_id:
+            if identity == selected_id:
                 selected_row = row
             if "lead_seconds" in run:
                 self.history.item(row, 0).setToolTip(

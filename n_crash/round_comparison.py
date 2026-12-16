@@ -22,6 +22,8 @@ from .time_research import STOP, local_time
 SECOND = 1_000_000
 VERSION = "istanbul-start-v1"
 MIN_DATE = date(2000, 1, 1)
+from .round_projection import legacy_crash_receipt
+
 MAX_DATE = date(2100, 1, 1)
 MODES = ("score", "reference", "exact", "window", "chronological", "same-clock", "custom")
 ORDER = ("match", "date", "newest", "difference", "id", "multiplier", "closest", "highest", "lowest")
@@ -120,7 +122,7 @@ class Capture:
         return local_time(self.as_of, ISTANBUL).date()
 
     def bounds(self):
-        first, last = self.db.execute("""SELECT min(started),max(started) FROM rounds
+        first, last = self.db.execute("""SELECT min(started),max(started) FROM capture_rounds
                                          WHERE started IS NOT NULL""").fetchone()
         instants = [receipt_instant(value) for value in (first, last)]
         if None in instants:
@@ -175,7 +177,7 @@ class Capture:
         development = lo < STOP
         gate = f"""(
             (? AND receipt_instant(r.started)<? AND receipt_instant(s.started)<?
-                AND (r.crashed IS NULL OR receipt_instant(r.crashed)<?) AND {RECEIPT_TIME}<?)
+                AND (r.crashed IS NULL OR receipt_instant(r.crashed)<?) AND {legacy_crash_receipt(RECEIPT_TIME)}<?)
             OR (? AND receipt_instant(r.started)>? AND receipt_instant(s.started)>?
                 AND r.session_id NOT IN (SELECT value FROM json_each(?)))
         )"""
@@ -183,32 +185,33 @@ class Capture:
                   self.frontier is not None, self.frontier, self.frontier, json.dumps(self.sessions))
         find_id = "AND r.round_id=?" if identifier else ""
         rows = self.db.execute(f"""
-            SELECT r.session_id,r.round_id,r.started,r.crashed,r.multiplier,
-                   EXISTS (SELECT 1 FROM rounds o
+            SELECT r.*,
+                   r.quarantined OR EXISTS (SELECT 1 FROM capture_rounds o
                            WHERE o.round_id=r.round_id AND o.session_id<>r.session_id
                              AND o.evidence=? AND receipt_instant(o.started) IS NOT NULL
+                             AND receipt_instant(o.started)>=? AND receipt_instant(o.started)<?
                              AND (receipt_instant(o.started)<>receipt_instant(r.started)
                                OR (receipt_instant(o.crashed) IS NOT NULL AND receipt_instant(r.crashed) IS NOT NULL
                                    AND receipt_instant(o.crashed)<>receipt_instant(r.crashed))
                                OR (o.multiplier IS NOT NULL AND o.multiplier<>r.multiplier))) AS conflict
-            FROM rounds r JOIN capture_sessions s ON s.id=r.session_id
+            FROM capture_rounds r JOIN capture_sessions s ON s.id=r.session_id
             WHERE s.source='live' AND r.evidence=? AND r.started>=? AND r.started<? AND r.multiplier>=1
               AND r.multiplier<10000000 AND receipt_instant(r.started)>=? AND receipt_instant(r.started)<?
               AND {gate} {find_id}
             ORDER BY r.started, r.session_id, r.round_id
-        """, (LIVE, *params, *((identifier,) if identifier else ())))
+        """, (LIVE, boundary(day), boundary(day, DAY), *params, *((identifier,) if identifier else ())))
         unique = {}
         conflicts = set()
         for index, row in enumerate(rows):
             if index % 128 == 0:
                 check_cancelled(self.cancel)
-            key = row["round_id"]
+            key = (row["round_id"], receipt_instant(row["started"]))
             if row["conflict"]:
-                conflicts.add(key)
+                conflicts.add(row["round_id"])
                 continue
             round_record, reason = self.record(row)
             if reason == "conflicting_event":
-                conflicts.add(key)
+                conflicts.add(row["round_id"])
             elif reason:
                 counts[reason] += 1
             else:
@@ -218,7 +221,7 @@ class Capture:
                     unique[key] = round_record
         counts["conflicting_id_or_event"] = len(conflicts)
         self.excluded.update(counts)
-        result = [item for key, item in unique.items() if key not in conflicts]
+        result = [item for key, item in unique.items() if key[0] not in conflicts]
         return result, "No Match", dict(counts)
 
     @staticmethod
@@ -235,7 +238,28 @@ class Capture:
         start, stop = map(receipt_instant, (row["started"], row["crashed"]))
         latest = min(STOP, self.as_of) if start < STOP else self.as_of
         starts, stops, receipts, scores = set(), set(), [], set()
-        for event in self.db.execute(EVENTS, (row["session_id"], identifier, number)):
+        if row["canonical"] and self.db.execute("""
+            SELECT 1 FROM round_events e JOIN raw_messages m ON m.id=e.message_id
+            JOIN parsed_events p ON p.message_id=m.id AND p.protocol='signalr-json'
+            WHERE e.session_id=? AND e.round_id=? AND p.target IN ('OnStart','OnCrash')
+                AND receipt_instant(m.observed)<?
+                AND NOT EXISTS(SELECT 1 FROM round_occurrences o JOIN round_occurrence_evidence proof
+                    ON proof.occurrence_id=o.id WHERE o.session_id=e.session_id AND o.provider_id=e.round_id
+                     AND proof.message_id=e.message_id AND proof.phase=p.target)
+            LIMIT 1
+            """, (row["session_id"], identifier, latest)).fetchone():
+            return None, "conflicting_event"
+        if row["canonical"] and row["start_received"]:
+            observed = receipt_instant(row["start_received"])
+            if observed is not None and observed < latest:
+                starts.add(start)
+            received = receipt_instant(row["crash_received"])
+            if received is not None and received < latest:
+                receipts.append((received, row["crash_received"]))
+                if stop is not None:
+                    stops.add(stop)
+        events = () if row["canonical"] else self.db.execute(EVENTS, (row["session_id"], identifier, number))
+        for event in events:
             stamp, score = event["stamp"], event["value"]
             observed = receipt_instant(event["observed"])
             if observed is None or observed >= latest:
@@ -262,6 +286,7 @@ class Capture:
         stop = stop if stops else None
         return {
             "round_id": identifier, "session_id": row["session_id"], "multiplier": row["multiplier"],
+            "occurrence_id": row["occurrence_id"], "source_connection": row["source_connection"],
             "date": local_time(start, ISTANBUL).date().isoformat(), "start": display(start), "stop": display(stop),
             "start_original": row["started"], "stop_original": row["crashed"] if stop is not None else None,
             "received": local_time(received, ISTANBUL).isoformat(), "received_original": original_receipt,
